@@ -1,0 +1,27 @@
+version: "1.0"
+mount: /skills/weekly-skill
+runtime:
+  python: ">=3.9"
+  packages: []
+  network_required: false
+  commands: /skills/weekly-skill/SKILL.md
+  model: "由执行会话提供，脚本只做盘点和体检"
+  randomness: "脚本无随机判决。模型版本、温度与种子按实际运行记录，不可见则记未报告"
+resources:
+  - source: "当前案挂载的只读材料"
+    root: /input
+    use: "读取 case.json、input.json、共用说明、稿件、清单及作者约束。Word 用可见正文和原生标记"
+  - source: "依据题面、共用说明和公开清单设计的自编判别准则"
+    path: /skills/weekly-skill/references/context-judgment-criteria.md
+    use: "先识别真实功能，再校核处理边界"
+  - source: "自编示例，非赛事答案"
+    path: /skills/weekly-skill/examples/minimal_example/example.md
+    use: "没有更具体契约时参考字段组织与引文尺度"
+records:
+  input: /app/work/candidates_index.json
+  checks: /app/work/delivery_check.json
+  session: /app/work/run.json
+  instructions: "在 session 记录案号、起止时间、实际可见的模型及随机设置、技能版本、命令、退出码和异常处理。保留输入索引、体检摘要与两份输出，按 SHA-256 关联。仅使用实际观测值"
+outputs:
+  - /app/output/result.json
+  - /app/output/context_judgment.md

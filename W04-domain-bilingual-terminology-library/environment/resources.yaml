@@ -1,0 +1,61 @@
+# External public resource metadata. Read case material only from the current input mount.
+dataset:
+  id: paper2arm-task-challenge-4ca18f1d-03d28a89
+  version: '1'
+  manifest: public-manifest.json
+  sha256: d02a85d02c3bd5cecb028abb3bca26e9f29e6ad2089574af3d3ea6f4b46c32ac
+environment:
+  docker_image: registry.dp.tech/dptech/dp/native/prod-3732438/20675/weekly-skills-dsh-science-20261031-r2@sha256:3bfcef5dd29c9b362891127d2c9d56d79d39cb7b82b829b6657ec1b16214d834
+  workdir: /app
+resources:
+- description: ''
+  kind: data
+  name: case-c01-input
+  sha256: e9890664b4cee350723237aded0e21d6fbc60ae23609d34fc6a7f723138fcd5a
+  size: 1473
+  staged_path: resources/cases/C01/input.json
+- description: ''
+  kind: data
+  name: case-c02-input
+  sha256: 1f0edc8eb90c68ed8f4c8d203fd4f67b8603975606e77035d7264f2b2004818d
+  size: 1417
+  staged_path: resources/cases/C02/input.json
+- description: ''
+  kind: data
+  name: case-c03-input
+  sha256: bf4bcdb224265cfe36817faae45e5f751d77c808696c9157937941e882cc27a1
+  size: 1519
+  staged_path: resources/cases/C03/input.json
+- description: ''
+  kind: data
+  name: common-task-instruction
+  sha256: 6889f759a55f63db0ed5cb0334c5d909ecc087e1905b473e24b54aac6596deb1
+  size: 1536
+  staged_path: resources/common/task-instruction.txt
+- description: ''
+  kind: data
+  name: common-output-requirements
+  sha256: 1221b142a91061610f169bcc055036ad4659afc41c4ada23643b3c3b9e69d23b
+  size: 1752
+  staged_path: resources/common/output-requirements.md
+- description: ''
+  kind: data
+  name: common-scoring-overview
+  sha256: 5627d3429fc1f5cd0bc75d43a38aa542dc6d5bd7e4bfe58472cf23bdca9b8f8a
+  size: 959
+  staged_path: resources/common/scoring-overview.md
+runtime:
+  mount: /skills/weekly-skill
+  input: /input
+  work: /app/work
+  output: /app/output
+  network: false
+  python: '>=3.9'
+  packages: []
+  optional_local_tools:
+  - pdftotext
+  encoding: UTF-8
+reference_profile:
+  max_agent_steps: 40
+  max_wall_minutes: 20
+  source: input.json/run_profile

@@ -38,3 +38,6 @@ Reusable, pure-text AI Agent Skills and deterministic verification scripts devel
 - [G02 科研绘图·关系图的箭头校正与版面重排 (`challenge-1233bebf`)](./G02-relation-diagram-arrow-layout-correction/SKILL.md)
 - [G03 科研绘图·局部修改与连续版本保护 (`challenge-0000dcf9`)](./G03-local-edit-version-protection/SKILL.md)
 - [G04 科研绘图·文字修正与中英双语排版 (`challenge-f2630d48`)](./G04-text-correction-bilingual-typography/SKILL.md)
+- [W04 科研写作·专业领域中英术语库建设 (`challenge-4ca18f1d`)](./W04-domain-bilingual-terminology-library/SKILL.md)
+- [W03 科研写作·保真改写：AI 特征如何改得更好 (`ai-e194e609`)](./W03-ai-features-faithful-rewrite/SKILL.md)
+- [W02 科研写作·语境判别：AI 特征是否构成编辑问题 (`ai-53cb5f80`)](./W02-ai-features-context-judgment/SKILL.md)

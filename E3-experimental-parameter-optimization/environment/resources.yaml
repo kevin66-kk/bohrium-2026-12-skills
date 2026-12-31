@@ -1,5 +1,5 @@
 name: bounded-parameter-optimization
-version: "1.0.0"
+version: "2.0.0"
 language: zh-CN
 entry: /skills/weekly-skill/SKILL.md
 runtime:
@@ -22,13 +22,13 @@ paths:
 tools:
   - path: /skills/weekly-skill/scripts/inspect_opt_inputs.py
     writes: [/app/work/opt_inputs.json, /app/work/opt_scans/]
-    role: "只读输入，索引全文、SHA-256、契约、线索和扫描页。共用 verify_delivery.contract_fields。"
+    role: "只读输入，索引全文、SHA-256、契约、版本、脚注条款和扫描页。共用 verify_delivery.contract_fields。"
   - path: /skills/weekly-skill/scripts/calc_param_opt.py
     writes: []
-    role: "无状态 Python 库，CLI 使用参数或 stdin，结果到 stdout。"
+    role: "无状态 Python 库，复核版本、分支、排程、Pareto、IIS 与翻转阈值。CLI 使用参数或 stdin，结果到 stdout。"
   - path: /skills/weekly-skill/scripts/verify_delivery.py
     writes: [/app/work/delivery_check.json]
-    role: "只读契约与交付，报告结构错误和内容警告。"
+    role: "只读契约与交付，报告结构错误，提示版本遗漏、短引错位、口径或加和异常。"
 resources:
   guide: /skills/weekly-skill/references/parameter-optimization-guide.md
   example: /skills/weekly-skill/examples/minimal_example/example.md

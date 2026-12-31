@@ -1,8 +1,10 @@
 """Check the supplied delivery in place. Only the work directory receives a report."""
 
 import argparse
+import hashlib
 import json
 import re
+import stat
 import sys
 import tempfile
 import unicodedata
@@ -68,6 +70,12 @@ def declaration(spec, top=False):
         # A schema with only constraints or annotations declares no keys.
         if spec.get("type") == "object" or "$schema" in spec or "$ref" in spec:
             return [], {}
+        if spec.keys() <= {"$id", "$defs", "$comment", "title", "description", "examples", "default",
+                           "additionalProperties", "unevaluatedProperties", "patternProperties",
+                           "minProperties", "maxProperties", "propertyNames", "dependentRequired",
+                           "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "enum", "const"} and not any(
+                               type_names(v) for v in spec.values()):
+            return [], {}
         fields = spec
     names = [k for k, desc in fields.items()
              if not isinstance(desc, dict) or
@@ -132,68 +140,252 @@ def objects(value, path="$"):
 
 
 def normalize(text):
-    text = unicodedata.normalize("NFKC", text).casefold()
+    # Keep unit case and superscripts distinct (mM/mm, m²/m2).
+    text = unicodedata.normalize("NFC", text)
     text = re.sub(r"(?<=[a-z])[-‐]\s*\n\s*(?=[a-z])", "", text)
     text = text.translate(str.maketrans("“”‘’‐‑", "\"\"''--"))
     return re.sub(r"[\s\u00ad\u200b\ufeff]", "", text)
 
 
-def citation_checks(result, index, warnings):
-    """Only look up paths present in the index. Never open a path from the answer."""
-    sources = {doc["path"]: doc for doc in index["files"]}
-    cache = {}
-    checked = 0
+def first(obj, *keys):
+    return next((obj[k] for k in keys if isinstance(obj.get(k), str) and obj[k].strip()), "")
+
+
+def input_name(path):
+    return path.replace("\\", "/").removeprefix("/input/").removeprefix("./")
+
+
+def span_of(value):
+    match = re.fullmatch(r"(?:[pPlL]\.?\s*)?(\d+)(?:\s*[-–]\s*[pPlL]?(\d+))?", str(value).strip())
+    return (int(match[1]), int(match[2] or match[1])) if match else None
+
+
+def located_match(ref, rows, needle, label, warnings):
+    """Intersect all coordinates before testing the quote, including CSV/XLSX cells."""
+    original = rows
+    locator = first(ref, "location", "locator")
+    for key, prefix in (("page", "p(?:age)?"), ("line", "l(?:ine)?")):
+        m = re.search(rf"\b{prefix}\.?\s*(\d+(?:\s*[-–]\s*[PL]?\d+)?)", locator, re.I)
+        if m:
+            ref.setdefault(key, m[1])
+    selected = False
+    for key in ("page", "line", "page_line", "paragraph", "html_line", "table", "row", "column"):
+        value = ref.get(key)
+        if key == "line" and value is None and "line_start" in ref:
+            value = f"{ref['line_start']}-{ref.get('line_end', ref['line_start'])}"
+        if value is None:
+            continue
+        span = span_of(value)
+        if not span:
+            warnings.append(f"{label}: cannot check {key} {value!r}")
+            continue
+        selected = True
+        rows = [r for r in rows if isinstance(r.get(key), int) and span[0] <= r[key] <= span[1]]
+    for key in ("part", "sheet", "kind"):
+        if ref.get(key) and (key != "kind" or ref[key] in ("value", "cached", "formula")):
+            rows = [r for r in rows if r.get(key) == ref[key]]
+    if ref.get("cell"):
+        cell = str(ref["cell"]).upper()
+        if (ref.get("line") or ref.get("line_start")) and any("row" in r for r in rows):
+            physical = normalize("\n".join(r["text"].replace('""', '"') for r in rows))
+            if needle not in physical:
+                return False
+        # Multi-line CSV fields are recorded on the first physical line of the record.
+        rows = [original[r["row_start"] - 1] if r.get("row_start") else r for r in rows]
+        return any(item.get("cell") == cell and needle in normalize(item["text"])
+                   for r in rows for item in r.get("cells", [r]))
+    if not selected:
+        warnings.append(f"{label}: missing checkable page/line or cell")
+    return needle in normalize("\n".join(r["text"] for r in rows))
+
+
+def citation_checks(result, sources, warnings):
+    """Use the indexed snapshot. Never open a cited input path from the answer."""
+    cache, citations = {}, []
     for label, obj in objects(result):
-        quote = next((obj[k] for k in ("quote", "excerpt", "snippet", "original_quote", "原文", "短引")
-                      if isinstance(obj.get(k), str) and obj[k].strip()), "")
+        quote = first(obj, "quote", "excerpt", "snippet", "original_quote", "exact_quote",
+                      "source_quote", "verbatim_quote", "quoted_text", "原文", "短引", "引文")
         ref = dict(obj)
-        for key in ("location", "locator", "source"):
-            if isinstance(obj.get(key), dict):
-                ref.update(obj[key])
-        path = next((ref[k] for k in ("file", "file_path", "source_file", "source_path",
-                                      "filename", "path", "source", "文件")
-                     if isinstance(ref.get(k), str) and ref[k].strip()), "")
-        path = path.replace("\\", "/").removeprefix("/input/").removeprefix("./")
-        if not quote and not (path and ("file" in obj or "source_file" in obj or
-                                       re.search("evidence|citat|sources|引用|证据", label, re.I))):
+        for key in ("source", "location", "locator"):
+            if isinstance(ref.get(key), dict):
+                ref.update(ref[key])
+        path = input_name(first(ref, "file", "file_path", "source_file", "source_path", "input_path",
+                                "document_path", "filename", "path", "source", "文件"))
+        if not quote:
+            if (path and not isinstance(obj.get("source"), dict)
+                    and re.search(r"(?:evidence|citations?|引用|证据)(?:\[\d+\])?$", label, re.I)):
+                warnings.append(f"{label}: check missing quote for {path}")
             continue
         if path not in sources:
             warnings.append(f"{label}: unknown file {path!r}, check source path")
             continue
         doc = sources[path]
-        sha = str(ref.get("sha256") or "").casefold()
-        if sha and not str(doc.get("sha256")).startswith(sha):
-            warnings.append(f"{label}: sha256 mismatch for {path}")
+        cid = next((str(obj[k]) for k in ("evidence_id", "citation_id", "id")
+                    if isinstance(obj.get(k), (str, int))), "")
+        citations.append((label, cid, path))
+        if doc.get("role") == "control":
+            warnings.append(f"{label}: control file {path}, check evidence scope")
+        sha = first(ref, "sha256", "source_sha256").lower()
+        if not sha or sha != doc.get("sha256"):
+            warnings.append(f"{label}: sha256 mismatch or missing for {path}")
         version = str(ref.get("version") or "")
         known = [doc.get("version", ""), *doc.get("version_hints", [])]
-        if version and doc.get("version") != "unknown" and not any(
-                normalize(v) == normalize(version) for v in known):
+        if not version or (doc.get("version") != "unknown" and not any(
+                normalize(v).casefold() == normalize(version).casefold() for v in known)):
             warnings.append(f"{label}: check version {version!r} against source and notes for {path}")
-        if not quote:
-            continue
-        checked += 1
         rows = doc.get("lines", [])
+        if doc.get("type") == "pdf" and ref.get("page") is None:
+            warnings.append(f"{label}: check missing PDF page for {path}")
+        needle = normalize(quote)
+        if needle and located_match(ref, rows, needle, label, warnings):
+            continue
         if path not in cache:
             cache[path] = normalize("\n".join(r["text"] for r in rows))
-        needle = normalize(quote)
-        if not needle or needle not in cache[path]:
-            warnings.append(f"{label}: quote not found in full text of {path}, verify against source")
-            continue
-        for key in ("page", "line", "page_line", "paragraph"):
-            if key == "paragraph" and not any("paragraph" in r for r in rows):
-                continue
-            coord = str(ref.get(key, ""))
-            span = re.fullmatch(r"(?:[pPlL]\.?\s*)?(\d+)(?:\s*[-–]\s*[lL]?(\d+))?", coord)
-            if span:
-                start = int(span[1])
-                end = int(span[2] or span[1])
-                rows = [r for r in rows if isinstance(r.get(key), int) and start <= r[key] <= end]
-        for key in ("sheet", "cell"):
-            if ref.get(key):
-                rows = [r for r in rows if r.get(key) == ref[key]]
-        if needle not in normalize("\n".join(r["text"] for r in rows)):
+        if needle and needle in cache[path]:
             warnings.append(f"{label}: quote exists in {path} but check page/line or sheet/cell")
-    return checked
+        else:
+            warnings.append(f"{label}: quote not found in full text of {path}, verify against source")
+    return citations
+
+
+def version_rank(doc):
+    """Order comparable labels only to flag candidates for human review."""
+    label = doc.get("version", "")
+    match = re.search(r"(?:\bv(?:er(?:sion)?)?|rev(?:ision)?|第)[. _-]?(\d+(?:\.\d+)*)", label, re.I)
+    if match:
+        return "numeric", tuple(int(n) for n in match[1].split("."))
+    if re.search(r"old|draft|preprint|旧版|初稿|草稿", label, re.I):
+        return "named", (0,)
+    if re.search(r"new|revised|final|latest|新版|定稿|修订|终稿", label, re.I):
+        return "named", (1,)
+    return None, ()
+
+
+def answer_sources(result, citations, warnings):
+    """Keep evidence cited by one answer from masking omissions in another."""
+    found = False
+    known = {cid for _, cid, _ in citations if cid}
+    for label, obj in objects(result):
+        if not ({"answer", "response", "回答", "答案"} & obj.keys()
+                or re.search(r"\.(?:answers|responses|qa|问答)\[\d+\]$", label, re.I)):
+            continue
+        ids = set()
+        explicit = set()
+        for _, child in objects(obj):
+            for k, v in child.items():
+                if k in ("evidence_ids", "citation_ids", "evidence_id", "citation_id",
+                         "evidence", "citations", "refs", "证据"):
+                    refs = {str(x) for x in (v if isinstance(v, list) else [v]) if isinstance(x, (str, int))}
+                    ids.update(refs)
+                    if k.endswith(("_id", "_ids")):
+                        explicit.update(refs)
+                if isinstance(v, str):
+                    for group in re.findall(r"\[([^\[\]]+)\]", v):
+                        ids.update(re.split(r"[\s,，、;；]+", group))
+        missing = (explicit | {i for i in ids if re.fullmatch(r"[Ee]\d+", i)}) - known
+        if missing:
+            warnings.append(f"{label}: unresolved evidence ID(s): {', '.join(sorted(missing))}")
+        paths = {path for where, cid, path in citations if (cid and cid in ids) or where == label
+                 or where.startswith(label + ".")}
+        if paths:
+            found = True
+            yield f"{label} {first(obj, 'question_id', 'id', 'qid')}", paths
+    if not found:
+        yield "$", {path for _, _, path in citations}
+
+
+def version_checks(result, index, sources, citations, warnings):
+    related = {path: set(doc.get("related_paths", [])) for path, doc in sources.items()}
+    # Older indexes lack related_paths. Avoid joining unrelated files merely mentioned
+    # in the same note; the index already links candidate administrative versions.
+    for group in index.get("family_candidates", []):
+        paths = group.get("paths", [])
+        for path in paths:
+            if path in related:
+                related[path].update(paths)
+    for label, paths in answer_sources(result, citations, warnings):
+        cited = {sources[p].get("sha256") for p in paths}
+        for path in sorted(paths):
+            kind, rank = version_rank(sources[path])
+            successors = sources[path].get("successors", [])
+            if not kind and not successors:
+                continue
+            newer = []
+            for name in sorted(related[path]):
+                doc = sources.get(name)
+                if not doc or doc.get("role") == "control" or doc.get("sha256") == sources[path].get("sha256"):
+                    continue
+                other, value = version_rank(doc)
+                if name in successors or (kind and other == kind and value > rank):
+                    newer.append(name)
+            if newer and not any(name in paths or sources[name].get("sha256") in cited for name in newer):
+                warnings.append(f"{label}: older version {path} cited alone; compare {', '.join(newer)} "
+                                "and check administrative priority")
+
+
+def output_file(out, name):
+    """Read regular files inside the delivery tree only, without following links."""
+    name = name.replace("\\", "/").removeprefix("/app/output/")
+    relative = Path(name)
+    root = out.absolute()
+    if relative.anchor:
+        relative = relative.relative_to(root)
+    if not relative.parts or ".." in relative.parts or ":" in str(relative):
+        raise ValueError("unsafe artifact path")
+    path = root
+    for part in ("", *relative.parts):
+        path /= part
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024:
+            raise ValueError("artifact link or reparse point")
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("expected regular artifact file")
+    return path
+
+
+def artifact_checks(result, out, sources, warnings):
+    checked, digests = 0, {}
+    for label, obj in objects(result):
+        if re.search(r"fail|skip|pending|planned|error|失败|跳过|未执行|待办|待恢复|计划",
+                     first(obj, "status", "state", "result", "状态"), re.I):
+            continue
+        action = first(obj, "action", "operation", "操作")
+        target = first(obj, "target_path", "output_path", "artifact_path", "target", "destination",
+                       "restored_path", "recovered_path", "index_path", "catalog_path",
+                       "destination_path", "目标路径", "产物路径")
+        if not target and (re.search(r"\.(?:artifacts?|deliverables?|outputs?|output_files|"
+                                     r"recovered_files|rebuilt_index|产物)(?:\[\d+\]|\.\w+)?$", label, re.I)
+                           or re.search("restore|rebuild|copy|recover|export|index|catalog|恢复|重建|复制|导出|索引|目录",
+                                        action, re.I)):
+            target = first(obj, "path", "file", "filename")
+        if not target:
+            continue
+        expected = first(obj, "target_sha256", "output_sha256", "artifact_sha256",
+                         "after_sha256", "sha256_after", "sha256").lower()
+        source = input_name(first(obj, "source_path", "source_file", "source", "来源路径", "源路径"))
+        before = first(obj, "source_sha256", "before_sha256", "sha256_before").lower()
+        if source and sources is not None:
+            original = sources.get(source, {}).get("sha256")
+            if not before or before != original:
+                warnings.append(f"{label}: source sha256 mismatch or unavailable for {source}")
+        try:
+            path = output_file(out, target)
+            if path not in digests:
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(block)
+                digests[path] = digest.hexdigest()
+        except (OSError, ValueError) as exc:
+            warnings.append(f"{label}: artifact missing or unsafe {target!r}: {exc}")
+            continue
+        checked += 1
+        actual = digests[path]
+        if expected != actual:
+            warnings.append(f"{label}: artifact sha256 mismatch or missing for {target} (actual {actual})")
+        if before and before != actual and re.search(r"\bcopy\b|^restore$|byte.for.byte|原样|复制", action, re.I):
+            warnings.append(f"{label}: copy differs from source {source} -> {target}")
+    return len(digests), checked
 
 
 def coverage_checks(result, index, warnings):
@@ -204,31 +396,43 @@ def coverage_checks(result, index, warnings):
         for k, v in obj.items():
             if isinstance(v, list):
                 v = [item for item in v if isinstance(item, str)]
+                if k in ("operations", "actions", "issues", "uncertainties", "logs"):
+                    records.extend(label + "." + k + " " + item.replace("\\", "/") for item in v)
+                    continue
                 if not v:
                     continue
-            if not isinstance(v, dict):
+            if not isinstance(v, dict) and v not in (None, "", False):
                 values[k] = v
         records.append(label + " " + json.dumps(values, ensure_ascii=False).replace("\\\\", "/"))
     for group in index.get("duplicate_groups", []):
         paths = group["paths"]
         linked = set()
         for text in records:
-            present = [p for p in paths if p in text]
-            for p in present:
-                text = text.replace(p, "")
+            present = []
+            for p in sorted(paths, key=len, reverse=True):
+                if p in text:
+                    present.append(p)
+                    text = text.replace(p, "")
             if re.search(r"duplic|same.hash|identical|canonical|重复|副本|同哈希|同一内容|去重", text, re.I):
                 linked.update(present)
         if len(linked) != len(paths):
             warnings.append(f"check duplicate handling: {', '.join(paths)}")
     for doc in index["files"] + index.get("directories", []):
-        if doc.get("status") == "ok":
+        if doc.get("status") == "ok" and not doc.get("issues"):
             continue
         path = doc["path"]
-        text = " ".join(s.replace(path, "") for s in records if path in s)
-        explained = re.search(r"unreadable|no.text|empty|scan|ocr|restrict|error|unsupported|skip|fail|"
-                              r"不可读|无法|未读|受限|权限|扫描|空页|空白|无文本|失败|跳过|损坏|不支持", text, re.I)
+        text = " ".join(s.replace(path, "") for s in records if (path if path != "." else '"."') in s)
+        if doc.get("encrypted"):
+            reason = r"encrypt|password|加密|密码|口令"
+        elif doc.get("empty_pages") or doc.get("status") == "no_text":
+            reason = r"no.text|empty.page|blank|scan|image.only|ocr|扫描|空页|空白|无文本|无可提取|无文字|图像"
+        elif doc.get("status") == "restricted":
+            reason = r"restrict|permission|denied|encrypt|password|权限|受限|拒绝|加密|密码"
+        else:
+            reason = (r"unreadable|empty|error|unsupported|skip|fail|corrupt|damaged|partial|"
+                      r"不可读|无法|未读|空文件|空白|失败|跳过|损坏|不支持|异常|损毁|不完整")
         recovery = re.search(r"recover|retry|ocr|restore|rebuild|request|补|重试|复查|重建|恢复|申请|重新", text, re.I)
-        if not explained or not recovery:
+        if not re.search(reason, text, re.I) or not recovery:
             warnings.append(f"check unreadable/skipped file and recovery: {doc['path']} ({doc.get('status')})")
 
 
@@ -245,7 +449,8 @@ def read_object(path):
 
 def check(out, case_path, work):
     errors, warnings = [], []
-    report = {"errors": errors, "warnings": warnings, "citations_checked": 0}
+    report = {"errors": errors, "warnings": warnings, "citations_checked": 0,
+              "artifacts_checked": 0, "artifact_records_checked": 0}
     try:
         case = read_object(case_path)
     except (OSError, ValueError, RecursionError) as exc:
@@ -256,19 +461,27 @@ def check(out, case_path, work):
     if not report["required_fields"]:
         warnings.append("no explicit required fields detected, review output_contract manually")
     try:
-        result = read_object(out / "result.json")
+        result = read_object(output_file(out, "result.json"))
     except (OSError, ValueError, RecursionError) as exc:
         errors.append(f"invalid result.json: {exc}")
     else:
         validate(result, contract, "$", errors)
         if "case_id" in case and "case_id" in result and case["case_id"] != result["case_id"]:
             warnings.append("case_id mismatch with case.json")
+        sources = None
         try:
             index = read_object(work / "kb_index.json")
-            report["citations_checked"] = citation_checks(result, index, warnings)
+            if case.get("case_id") is not None and case["case_id"] != index.get("case_id"):
+                warnings.append("index case_id differs from case.json, rebuild before relying on checks")
+            sources = {doc["path"]: doc for doc in index["files"]}
+            citations = citation_checks(result, sources, warnings)
+            report["citations_checked"] = len(citations)
+            version_checks(result, index, sources, citations, warnings)
             coverage_checks(result, index, warnings)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
             warnings.append(f"incomplete index check: {exc}")
+        report["artifacts_checked"], report["artifact_records_checked"] = artifact_checks(
+            result, out, sources, warnings)
     report["ok"] = not errors
     return report
 
@@ -280,17 +493,17 @@ def main():
     parser.add_argument("--work", type=Path, default=Path("/app/work"))
     args = parser.parse_args()
     report = check(args.out, args.case, args.work)
-    work = args.work.resolve()
     try:
+        work = args.work.resolve()
         if any(work.is_relative_to(p.resolve()) for p in (
                 args.out, args.case.parent, Path("/input"), Path("/app/output"))):
             raise OSError("choose a separate work directory")
         work.mkdir(parents=True, exist_ok=True)
         # Replace a work file atomically, without writing through stale links.
-        with tempfile.NamedTemporaryFile("w", dir=work, encoding="utf-8", delete=False) as f:
+        with tempfile.NamedTemporaryFile("w", dir=work, encoding="utf-8", errors="backslashreplace", delete=False) as f:
             json.dump(report, f, ensure_ascii=False, indent=2)
         Path(f.name).replace(work / "delivery_check.json")
-    except OSError as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         report["warnings"].append(f"cannot save work report: {exc}")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 1

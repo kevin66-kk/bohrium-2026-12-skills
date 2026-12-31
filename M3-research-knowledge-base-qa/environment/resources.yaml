@@ -1,5 +1,5 @@
 name: weekly-skill
-version: "1.0.0"
+version: "2.0.0"
 language: zh-CN
 runtime:
   python: ">=3.9"
@@ -18,6 +18,9 @@ paths:
   agent_report: /app/output/qa_report.md
 commands:
   build: "python -B /skills/weekly-skill/scripts/index_kb.py --input /input --out /app/work"
+  search_example: "python -B /skills/weekly-skill/scripts/index_kb.py --search '旧名' --expand-aliases"
+  batch_example: "python -B /skills/weekly-skill/scripts/index_kb.py --batch /app/work/queries.json --limit 10"
+  diff_example: "python -B /skills/weekly-skill/scripts/index_kb.py --diff '旧版.md' '新版.md'"
   verify: "python -B /skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work"
 optional_pdf_readers:
   - package: PyMuPDF
@@ -32,9 +35,12 @@ pdf_policy: "按顺序使用已有解析器。若需独立部署，可由管理�
 formats:
   plain_lines: [md, txt, json, jsonl, csv, tsv, yaml, yml, bib, bibtex]
   visible_html: [html, htm]
+  word_parts: [docx]
   spreadsheet_cells: [xlsx]
   page_text: [pdf]
 limits:
   - "不含 OCR、私人账号、外部检索或出版商原件。"
-  - "全文索引在内存中构建。抽取顺序、缓存值、别名与版本候选需回看原文。"
+  - "全文索引在内存中构建。抽取顺序、缓存值、文件角色、别名与版本候选需回看原文。"
+  - "DOCX 记录部件和段表坐标，不渲染页码。YAML、BibTeX 保留原行，字段提取只作线索。"
+  - "仅建库写入工作索引。实际恢复、归档和目录交付由 Agent 按工单完成。"
   - "无默认答案和固定文档数。运行时按实际工单补充交付物。"

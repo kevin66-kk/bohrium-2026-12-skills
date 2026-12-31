@@ -1,5 +1,5 @@
 name: manuscript-methods-audit
-version: "2.0"
+version: "3.0"
 language: zh-CN
 entrypoint: SKILL.md
 mount: /skills/weekly-skill
@@ -8,11 +8,13 @@ runtime:
   core: Python standard library
   commands:
     - /skills/weekly-skill/scripts/index_manuscript.py
+    - /skills/weekly-skill/scripts/stat_check.py
     - /skills/weekly-skill/scripts/verify_delivery.py
   network: false
   needs_credentials: false
   writes:
     index_manuscript: [/app/work]
+    stat_check: []
     verify_delivery: [/app/work]
     agent_deliverables: [/app/output]
   inputs: [/input/case.json, task.md, /input/]
@@ -20,6 +22,16 @@ runtime:
     model_requests: 64
     seconds: 900
     tokens_per_response: 16384
+statistics:
+  optional: true
+  dependencies: "Python 3.9+ 标准库，无须另装统计包"
+  interface: "命令行输出 JSON，同名 Python 函数返回 dict"
+  commands: [percent, flow, ttest, table, ci, power]
+  scope: "未加权比例与流失、独立样本双侧 t、2×2 Pearson/Fisher、双侧 Wald 近似和等大两组计划效能。适用前提见判定矩阵。"
+diagnostics:
+  index: [/app/work/manuscript.txt, /app/work/manuscript_index.json, /app/work/stats_signals.json]
+  verification: /app/work/delivery_check.json
+  read_only_delivery: true
 pdf:
   requirement: "读 PDF 至少需要以下一种可用解析器。按序探测，均缺失时保留错误与其余可读材料。"
   install: "仅本地缺依赖时预装其一。官方运行使用已有环境，不联网安装。"

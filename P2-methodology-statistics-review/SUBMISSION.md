@@ -1,21 +1,25 @@
-# 研究方法与统计审查 · challenge-9e7302fd
+# 研究方法与统计审查 · challenge-9e7302fd · R3
 
 ## 好任务
 
-作者收到“统计方法不当”时，首先要知道哪一项分析、哪一个前提出了问题，并分清“确实把相关观测当独立样本”与“稿件仅漏写了处理方法”。本 Skill 帮助审查者将每条判断锚定在真实原文与可复算证据上，合理合规做法如实通过，无法判断的材料明确列出所需补件。
+一处主事件计数出入能否改变显著性判断？连续两天的测量是否已按个体汇总？审查者必须回到原稿、核准分析单位和统计口径，再给出作者可以复算和答复的意见。本 Skill 服务于科研全文的方法与统计审查，不做外部文献检索、翻译、润色或录拒裁决。
 
 ## 好作品
 
-入口为 [SKILL.md](SKILL.md)，采用“只读索引赋能 → 直写契约 → 纯只读体检”三段式零摩擦流程（Python 3.9+，文本处理仅用标准库；PDF 自动按 `PyMuPDF → pypdf` 探测，依赖见 [environment/resources.yaml](environment/resources.yaml)）。离线运行，无需账号或外网。
+从 [SKILL.md](SKILL.md) 进入。将本目录安装到 `/skills/weekly-skill`，使用 Python 3.9+ 离线运行，不需要账号或网络。文本处理与统计复算只用标准库。PDF 按 PyMuPDF、pypdf 顺序探测，至少需要一种可用解析器。[资源清单](environment/resources.yaml)列明版本要求、来源与本地安装方式。
 
-1. **只读全文与数值信号索引**（`/skills/weekly-skill/scripts/index_manuscript.py --input /input --out /app/work`）：递归读取 `/input` 中的 PDF、TXT、MD、JSON、JSONL、CSV、TSV、TeX，输出带页头与页内行号的 `/app/work/manuscript.txt`、含 SHA-256 与章节/表图定位的 `manuscript_index.json`、统计表达式与复算线索 `stats_signals.json`，并打印 `case_id` 及 `output_contract` 字段清单，绝不触碰 `/app/output/`。
-2. **独立复算并直写最终交付**：参照 [review-rubric.md](references/review-rubric.md) 覆盖五大审查面与六类定性边界，用短 Python 复算关键百分比、分组和、CI 与 `p` 值关系，直接写出符合本案 `output_contract` 的 `/app/output/result.json` 与 `/app/output/review_report.md`，避免私有中间 schema 转换损耗。
-3. **纯只读非破坏性体检**（`/skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work`）：只读核查 `result.json` 的 JSON 合法性、`case_id`、必填 `output_contract` 字段与类型，并给出全文宽容引文匹配、严重度逻辑冲突及未提及数值线索的诊断建议（写入 `/app/work/delivery_check.json`），绝不改写、覆盖或降级交付物。完整调用示意见 [minimal_example/example.md](examples/minimal_example/example.md)。
+1. 读 `/input/case.json`、实际 task.md 和科研材料。按入口执行 `/skills/weekly-skill/scripts/index_manuscript.py`，只写 `/app/work`。递归处理 PDF、TXT、MD、JSON、JSONL、CSV、TSV 和 TeX。查看 manuscript.txt 全文、manuscript_index.json 中的 SHA-256、页文、章节及表图位置，再用 stats_signals.json 定位复算线索。索引不创建交付目录。
+2. 按[判定矩阵](references/review-rubric.md)逐项审查。需要时调用 `/skills/weekly-skill/scripts/stat_check.py` 或其同名函数，保留输入出处、方法、代入值与假设。直接按原 output_contract 和 case_id 写出 `/app/output/result.json` 及 `/app/output/review_report.md`，个案另有文件要求则遵从。逐项写明逐字证据、定性、影响、分级和可验收的修订或保留理由。用本案允许的字段记录运行状态、证据来源、未检查范围、不确定性与变更。
+3. 用 `/skills/weekly-skill/scripts/verify_delivery.py` 原位只读核查。仅在工作目录生成 delivery_check.json。缺少或非法结果、个案标识错误、契约必填缺失、占位与明确类型冲突须修复后重跑。引文、跨页、分级、修订、保留依据和遗漏数值只作提示。脚本不改输出文件。可按[最小合成示例](examples/minimal_example/example.md)复跑三步，核查 8 与 9 两种事件计数为何影响结论。
 
 ### 适用边界
 
-无 OCR，遇到扫描页、图像表格、加密或损坏 PDF、双栏串行时需回查原件并在 `uncertainties` 中诚实说明受限范围与补件需求，绝不凭文件名臆测。自动统计线索仅辅助定位，是否构错须对齐人群、口径与模型后人工确认；本 Skill 不负责外部文献检索、语言润色或录拒裁决。
+无 OCR。扫描、缺页、加密、双栏串行或图表错列时回查原页，标出可审范围、无法判断的位置和所需补件。整体未完成时如实交付 partial 或 failed。脚本仅识别部分表述、简单分隔表和可机器解析的契约，复杂嵌套规则、同名异义、模型前提及主张是否得到支持仍须人工核验。方法词共现或未命中均不自动定错；全部合规可全部保留。
 
 ## 好效果
 
-离线合成回归测试验证了从任意非 Skill 工作目录以绝对路径调用完整三步链路：合成多页真实 PDF 索引零写入 `/app/output/`，直写定制 `output_contract` 的 `/app/output/result.json`（含合理合规通过项与真实表格比例冲突项）通过 `verify_delivery.py` 且原始交付文件字节零改动；缺契约键、错 `case_id`、非法 JSON 与占位符触发硬错误（exit 1），幻觉编造原句、严重度错配与扫描空页均产出清晰预警。正式固定案例上的相对增益仍待平台配对实测确认。
+离线使用同一 Python 环境、同一合成稿和相同索引参数对照 R2 与 R3。含摘要和表 1 的微稿中，R2 提示了区间与 p 值冲突，R3 同时定位到合并方差 t 检验自由度与事件分子冲突，并保留跨处证据。另一组中英文数值片段的复核提示从 3 项变为 16 项，其中 10 项优先核算、6 项需结合语境。数量只反映这些输入上的线索覆盖，不能换算成确证问题数或评分增益。
+
+从非 Skill 工作目录用绝对路径回放多页 PDF、扫描及无解析器降级、直接契约交付和正反例。对合法、非法及带提示的结果检查文件字节与修改时间，体检均未写回。逐格取 0 至 8 的 6,272 个非退化 2×2 小表，Fisher 双侧结果与独立组合数枚举一致。另一次合成仪表研究试用中，自动检查未提示算术冲突，全文审查保留按仪表汇总的 Welch 分析，并发现讨论的优效断言超出证据。
+
+以上仅为本地合成验证。未运行正式案例、平台白板配对或付费评测，无法据此推断平台得分。

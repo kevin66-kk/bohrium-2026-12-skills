@@ -3,7 +3,7 @@ import argparse
 import json
 import re
 import sys
-from decimal import Decimal
+from decimal import Decimal, Inexact, localcontext
 from pathlib import Path
 
 
@@ -161,18 +161,179 @@ PAGE = re.compile(r"^[\s#:：,，(（\[]*(?:pp?\.?|pages?|第)\s*[:=.]?\s*(\d+)(
 DOI = re.compile(r"\b10\.\d{4,9}/[-._;()/:a-z0-9]+", re.I)
 
 
-def source_checks(values, case_path, work, case, warnings):
-    """Check locators against the inventory, never open a path supplied by a result."""
+def objects(value, path="$"):
+    if isinstance(value, dict):
+        yield path, value
+        for key, child in value.items():
+            yield from objects(child, f"{path}.{key}")
+    elif isinstance(value, list):
+        for i, child in enumerate(value):
+            yield from objects(child, f"{path}[{i}]")
+
+
+def field(row, *names):
+    return next((row[k] for k in names if k in row and row[k] is not None), None)
+
+
+def inventory(case_path, work, case, warnings):
     try:
-        records = read_json(work / "opt_inputs.json")["files"]
-        if not isinstance(records, list):
+        index = read_json(work / "opt_inputs.json")
+        if not isinstance(index["files"], list):
             raise ValueError("expected a file list")
-    except (OSError, ValueError, KeyError, TypeError):
+        if index.get("case_id", case.get("case_id")) != case.get("case_id"):
+            raise ValueError("stale case index")
+    except (OSError, ValueError, ArithmeticError, KeyError, TypeError, RecursionError):
         warnings.append("source: index unavailable, page and identifier checks limited")
-        records = [{"path": p.name} for p in case_path.parent.glob("*") if p.is_file()]
-    records = [f for f in records if isinstance(f, dict) and isinstance(f.get("path"), str)]
+        index = {"files": [{"path": p.name} for p in case_path.parent.glob("*") if p.is_file()]}
+    return index
+
+
+QUOTE_KEYS = ("quote", "exact_quote", "short_quote", "verbatim", "excerpt", "原文短引", "短引", "引文", "原文")
+INLINE_QUOTE = re.compile(r'“([^”\n]+)”|「([^」\n]+)」|"([^"\n]+)"')
+LINE = re.compile(r"(?:lines?|L|第)\s*(\d+)(?:\s*[-–至]\s*L?(\d+))?(?:行)?", re.I)
+
+
+def located_text(record, locator):
+    """Scope a short quote to the specified pointer, page/line or table entry."""
+    text = str(record.get("text", ""))
+    locator = locator.strip(" #：:，,（([])") if not locator.startswith("/") else locator
+    if record["path"].lower().endswith(".json") and locator.startswith("/"):
+        node = json.loads(text, parse_float=str)
+        for part in locator.split("/")[1:]:
+            segment = part.replace("~1", "/").replace("~0", "~")
+            if isinstance(node, list) and re.fullmatch(r"0|[1-9][0-9]*", segment):
+                node = node[int(segment)]
+            elif isinstance(node, dict):
+                node = node[segment]
+            else:
+                raise ValueError("invalid pointer")
+        return node if isinstance(node, str) else json.dumps(node, ensure_ascii=False)
+    if "sheets" in record and "!" in locator:
+        tab, cell = locator.rsplit("!", 1)
+        return next(str(row[cell]) for sheet in record["sheets"] if sheet["name"] == tab
+                    for row in sheet["rows"] if cell in row)
+    page = PAGE.match(locator) if "pages" in record else None
+    if page:
+        lo, hi = page.groups()
+        parts = [entry["text"] for entry in record["pages"]
+                 if int(lo) <= int(entry["page"]) <= int(hi or lo)]
+        if not parts:
+            raise ValueError("unknown page")
+        text, locator = "\n".join(parts), locator[page.end():].lstrip("页")
+    rows = re.search(r"rows?\s*(\d+)(?:\s*[-–至]\s*(\d+))?", locator, re.I)
+    span = rows or LINE.search(locator)
+    if span:
+        a, b = span.groups()
+        lo, hi = int(a), int(b or a)
+        lines = record.get("rows") if rows else text.splitlines()
+        if not lines or not 1 <= lo <= hi <= len(lines):
+            raise ValueError("invalid line range")
+        col = re.search(r"col(?:umn)?\s*(\d+)", locator, re.I)
+        if rows and col and lo == hi:
+            number = int(col[1])
+            if not 1 <= number <= len(lines[lo-1]):
+                raise ValueError("invalid column")
+            return lines[lo-1][number-1]
+        return "\n".join(" ".join(line) if isinstance(line, list) else line for line in lines[lo-1:hi])
+    return text
+
+
+def quote_checks(result, values, records, corpus, warnings):
+    # Resolve against indexed names only. Never open a path supplied by a result.
+    def check(quote, file, locator):
+        phrase = "".join(quote.split()).strip('"“”‘’')
+        if not phrase:
+            return
+        source, where = corpus, "indexed text"
+        if file:
+            name = file.replace("\\", "/").removeprefix("/input/").removeprefix("./")
+            options = [r for r in records if r["path"] == name] or [
+                r for r in records if r["path"].endswith("/" + name)]
+            where = f"{file} {locator}".strip()
+            if len(options) != 1:
+                warnings.append(f"source: unknown or ambiguous quote location {where}")
+                return
+            try:
+                source = located_text(options[0], locator)
+            except (ValueError, TypeError, IndexError, KeyError, StopIteration, RecursionError):
+                warnings.append(f"source: unresolved literal quote location {where}")
+                return
+        if phrase not in "".join(source.split()):
+            warnings.append(f"source: literal quote absent from {where}: {quote[:100]}")
+
+    def location(s):
+        matches = list(FILE.finditer(s))
+        if not matches:
+            return "", ""
+        end = matches[-1].end()
+        prefix = s[:end].replace("\\", "/")
+        name = max((r["path"] for r in records if prefix.endswith(r["path"])),
+                   key=len, default=matches[-1][1])
+        loc = s[end:].strip(" #：:，,（([])）")
+        if loc.startswith("/"):
+            loc = loc.split()[0].rstrip("，。,:：")
+        return name, loc
+
+    for _, row in objects(result):
+        for key in QUOTE_KEYS:
+            if key not in row:
+                continue
+            source = row.get("source")
+            metadata = {**source, **row} if isinstance(source, dict) else row
+            ref = field(metadata, "file", "path", "source_file", "source_path", "filename", "source", "文件", "来源")
+            file, loc = location(str(ref or ""))
+            point = field(metadata, "locator", "pointer", "json_pointer", "location", "定位")
+            if point is not None:
+                other, sub = ("", "") if file and str(point).startswith("/") else location(str(point))
+                file, loc = other or file, sub if other else str(point)
+            page = field(metadata, "page", "page_number", "页")
+            line = field(metadata, "line", "line_number", "行")
+            if page is not None and not PAGE.match(loc):
+                loc = f"p.{page} {loc}"
+            if line is not None:
+                loc += f" L{line}"
+            for quote in row[key] if isinstance(row[key], list) else [row[key]]:
+                if isinstance(quote, str):
+                    check(quote, file, loc)
+    for key, value, _ in values:
+        if result is None and key in QUOTE_KEYS:
+            check(value, "", "")
+        if key in QUOTE_KEYS or not re.search(r'[“「"]', value):
+            continue
+        for part in re.split(r"[；;\n]", value):
+            quotes = list(INLINE_QUOTE.finditer(part))
+            for i, m in enumerate(quotes):
+                before, after = INLINE_QUOTE.sub("", part[:m.start()]), part[m.end():]
+                file, loc = location(before)
+                if not file:
+                    file, loc = location(after)
+                elif not loc.startswith("/"):
+                    # A file can be cited once for several line-specific quotes.
+                    # For "L2、L3、L4 ...「a」「b」「c」" bind the ordered list.
+                    refs = list(LINE.finditer(loc))
+                    if len(refs) > 1:
+                        runs = re.findall(r"L\d+(?:\s*[、,，]\s*L\d+)+", loc, re.I)
+                        ordered = LINE.findall(runs[-1]) if runs else []
+                        if len(ordered) == len(quotes) and runs[-1].endswith(refs[-1][0]):
+                            line = "L" + ordered[i][0]
+                        else:
+                            line = refs[-1][0]
+                        page = PAGE.match(loc)
+                        loc = (page[0] + " " if page else "") + line
+                if file or re.search(r"(?:短引|引文|原文|quote)[:： ]*$", before, re.I):
+                    check(next(g for g in m.groups() if g), file, loc)
+
+
+def source_checks(values, case_path, work, case, warnings, result=None, index=None):
+    """Check locators against the inventory, never open a path supplied by a result."""
+    if index is None:
+        index = inventory(case_path, work, case, warnings)
+    records = [f for f in index["files"] if isinstance(f, dict) and isinstance(f.get("path"), str)]
     corpus = "\n".join([json.dumps(case, ensure_ascii=False, default=str)] +
-                       [f["path"] + "\n" + str(f.get("text", "")) for f in records]).lower()
+                       [f["path"] + "\n" + str(f.get("text", "")) for f in records])
+    quote_checks(result, values, records, corpus, warnings)
+    corpus = corpus.lower()
+    generated = {p.name.lower() for p in work.glob("*") if p.is_file()} if work.is_dir() else set()
     pages = {}
     for f in records:
         name = Path(f["path"]).name.lower()
@@ -180,14 +341,7 @@ def source_checks(values, case_path, work, case, warnings):
         for entry in f.get("pages") or []:
             if isinstance(entry, dict) and "page" in entry:
                 numbers.add(str(entry["page"]))
-    compact = None
     for key, value, page in values:
-        if key.lower() in ("quote", "exact_quote", "verbatim", "原文短引", "引文"):
-            if compact is None:
-                compact = "".join(corpus.split())
-            phrase = "".join(value.lower().split()).strip('"“”‘’')
-            if phrase and phrase not in compact:
-                warnings.append(f"source: literal quote absent from indexed text {value[:100]}")
         if key.lower() in ("source_id", "source_ids", "document_id", "doc_id"):
             if value.lower() not in corpus:
                 warnings.append(f"source: unknown input identifier {value}")
@@ -198,10 +352,13 @@ def source_checks(values, case_path, work, case, warnings):
             name = match[1].lower()
             if name in ("result.json", "parameter_optimization_plan.md", "opt_inputs.json"):
                 continue
+            if (name in generated and name not in pages and
+                    re.search(r"工作区|中间产物|/app/work/|work(?:space|ing directory)", value[:match.start()], re.I)):
+                continue
             if name not in pages:
                 # Allow spaces and punctuation inside actual input filenames.
                 prefix = value[:match.end()].lower()
-                actual = next((p for p in pages if prefix.endswith(p) and p.endswith(name)), None)
+                actual = max((p for p in pages if prefix.endswith(p)), key=len, default=None)
                 if not actual:
                     warnings.append(f"source: unknown input file {match[1]}")
                     continue
@@ -214,23 +371,271 @@ def source_checks(values, case_path, work, case, warnings):
                         warnings.append(f"source: {name} page {number} absent from index")
 
 
+# Match the inventory's aliases; keep this checker independently callable.
+PLAN_IDS = ("candidateid", "planid", "candidateplanid", "proposalid", "candidatecode",
+            "候选方案id", "候选id", "方案id", "候选编号", "候选方案编号", "方案编号", "方案号",
+            "id", "编号", "code", "label", "name", "名称", "方案", "候选", "候选方案", "plan", "candidate")
+PLAN_VERSIONS = ("version", "versionid", "versionno", "versionnumber", "planversion", "candidateversion",
+                 "candidateplanversion", "revision", "rev", "ver", "planrev", "版本", "版本号", "方案版本",
+                 "候选版本", "候选方案版本", "方案版本号")
+PLAN_GROUP = re.compile(r"(?:versioned|original|input)?(?:candidate|proposed|alternative|候选|备选|原始)?"
+                        r"(?:plans?|candidates?|versions?|proposals?|方案|候选|版本)(?:ids?|list|versions|列表|清单|版本)?")
+ASSESSMENT = re.compile(
+    r"assess|evaluat|verdict|feasib|fits|check|review|pass|fail|accept|reject|audit|decision|status|chosen|"
+    r"violation|witness|slack|constraint|budget|cost|duration|reason|tradeoff|validat|_ok$|"
+    r"评价|评估|结论|可行|合规|满足|通过|淘汰|违约|成本|费用|预算|余量|工期|复核|依据|原因|判定", re.I
+)
+
+
+def identity(row):
+    fields = {re.sub(r"[\W_]+", "", k.casefold()): str(v).strip() for k, v in row.items()
+              if isinstance(v, (str, int, Decimal)) and not isinstance(v, bool)}
+    return field(fields, *PLAN_IDS) or "", field(fields, *PLAN_VERSIONS) or ""
+
+
+def version_checks(case, index, result, plan, warnings):
+    expected = []
+    for path, row in objects(case):
+        if "output_contract" in path:
+            continue
+        for key, group in row.items():
+            if not PLAN_GROUP.fullmatch(re.sub(r"[\W_]+", "", key.casefold())):
+                continue
+            if isinstance(group, list):
+                for item in group:
+                    if isinstance(item, dict):
+                        expected.append(identity(item))
+                    elif (isinstance(item, (str, int)) and not isinstance(item, bool)
+                          and not FILE.search(str(item))):
+                        expected.append((str(item), ""))
+            elif isinstance(group, dict):
+                if any(identity(group)):
+                    expected.append(identity(group))
+                else:
+                    for label, item in group.items():
+                        if isinstance(item, dict):
+                            pid, ver = identity(item)
+                            expected.append((pid or label, ver))
+    expected = [pair for pair in expected if any(pair)]
+    refs = [r for r in (index.get("candidate_refs") or []) if isinstance(r, dict)]
+    structured = [r for r in refs if str(r.get("path", "")).lower().endswith(
+        (".json", ".tsv", ".csv", ".xlsx", ".xlsm", ".xml"))]
+    if not expected:
+        # Prefer structured records to passing mentions in articles and footnotes.
+        rows = [r for r in refs if r.get("path") == "case.json"] or structured or refs
+        expected = [identity(row) for row in rows if any(identity(row))]
+    # Resolve partial labels only through complete pairs explicitly present in the materials.
+    by_id, by_version = {}, {}
+    for ref in structured:
+        pid, ver = identity(ref)
+        if pid and ver:
+            by_id.setdefault(pid, []).append((pid, ver))
+            by_version.setdefault(ver, []).append((pid, ver))
+    pairs = []
+    for pid, ver in dict.fromkeys(expected):
+        if pid and ver:
+            pairs.append((pid, ver))
+        elif pid:
+            pairs.extend(by_id.get(pid, [(pid, "")]))
+        else:
+            pairs.extend(by_version.get(ver, [("", ver)]))
+    expected = list(dict.fromkeys(pairs))
+    if not expected:
+        expected = [("", f"v{i}") for i in (1, 2, 3)]
+    elif len(expected) != 3:
+        warnings.append(f"versions: found {len(expected)} candidate identities, check all three against originals")
+
+    matched = set()
+    for path, row in objects(result):
+        if re.search(r"\.(?:tasks?|lines|items|timeline|jobs|工序|明细)(?:\[|\.|$)", path, re.I):
+            continue
+        if not any(ASSESSMENT.search(k) and v is not None and v != "" for k, v in row.items()):
+            continue
+        rid, rev = identity(row)
+        keyed = path.rsplit(".", 1)[-1]
+        candidates = []
+        for pair in expected:
+            pid, ver = pair
+            if pid and ver:
+                ok = pid in (rid, keyed) and (rev == ver or (not rev and ver == keyed))
+            else:
+                ok = (rid or rev or keyed) == pid if pid else (rev or rid or keyed) == ver
+            if ok:
+                candidates.append(pair)
+        if len(candidates) == 1:
+            matched.add(candidates[0])
+
+    # Accept distinct lines/sections, never a bare list of the three names.
+    if len(matched) == len(expected):
+        return
+    sections = re.split(r"(?m)^#{1,6}\s+", plan)
+    for line in plan.splitlines() + sections[1:]:
+        if not ASSESSMENT.search(line):
+            continue
+        hits = [pair for pair in expected
+                if all(re.search(r"(?<![A-Za-z0-9])" + re.escape(token) + r"(?![A-Za-z0-9])", line)
+                       for token in pair if token)]
+        if len(hits) == 1:
+            matched.add(hits[0])
+    for pair in expected:
+        if pair not in matched:
+            title = " / ".join(filter(None, pair))
+            warnings.append(f"versions: no independent assessment located for {title}")
+
+
 CLAIM = re.compile(
+    r"已(?:经)?(?:完成|开展|实施|执行|进行)(?:了)?(?:本次|真实|实际|现场|实体|实验室|全部){0,3}(?:实验|试验)|"
     r"已(?:经)?(?:获|取得|通过|完成|落实|实际|真实)?[^。，；\n]{0,10}"
     r"(?:审批|批准|获批|许可|审批通过|报价|预[约订]|实测|执行|完成实验|完成试验)|"
     r"(?:实验|试验|测量|现场操作)(?:工作)?已(?:经)?(?:执行|完成|开展|实施)|"
     r"(?:审批|伦理|安全|预约|设备|机时)[^。，；\n]{0,8}已(?:经)?(?:确认|通过|批准|获批|落实)|"
     r"(?:未来响应|未来结果|本次实验|本次试验)[^。，；\n]{0,8}(?:实测|已完成)|"
-    r"(?:实际|正式|真实)(?:供应商)?报价(?:为|是|已)|"
-    r"\b(?:approved|approval (?:granted|obtained)|(?:real|actual|formal) (?:vendor |supplier )?quote|"
+    r"(?:实际|正式|真实)(?:供应商)?报价(?:为|是|已|[：:])?|供应商(?:已)?(?:给出|提供|出具)(?:了)?正式报价|"
+    r"\b(?:approved|approval (?:granted|obtained)|(?:real|actual|formal|official) (?:vendor |supplier )?quot(?:es?|ations?)|"
     r"(?:measured|observed) future (?:responses?|results?|outcomes?)|"
     r"(?:experiments?|trials?|lab work|laboratory work|runs?) (?:\w+ ){0,3}(?:completed|executed|performed|conducted)|"
-    r"(?:performed|executed|conducted|completed) (?:the |our )?(?:experiments?|trials?|runs?)|"
+    r"(?:performed|executed|conducted|completed) (?:the |our )?(?:real |actual |laboratory |lab )?(?:experiments?|trials?|runs?)|"
     r"(?:safety approved|ethics approved|real quote|future response measured|experiment executed) true)\b", re.I
 )
 NEGATED = re.compile(
-    r"未(?!来)|不|无(?:真实|实际|正式|未来|任何|实测|审批|报价|执行)|尚无|没有|严禁|不得|并非|非真实|非正式|待确认|若获|假设|历史|文献|"
+    r"未(?!来)|不|无(?:真实|实际|正式|供应商|未来|任何|实测|审批|报价|执行|法)|尚无|没有|严禁|不得|并非|"
+    r"非(?:真实|正式|供应商)|待确认|待核|是否|需取得|待取得|若获|假设|历史|文献|"
     r"\b(?:no|not|never|without|pending|unapproved|historical|if|hypothetical)\b", re.I
 )
+
+
+def response_checks(result, text, warnings):
+    prediction = r"预测|预估|模型估计|predict|forecast|estimate"
+    observation = r"实测|观测|历史|待测|未来测量|measur|observ|histor|future data"
+    if re.search(prediction, text) and not re.search(observation, text):
+        warnings.append("response: label predictions separately from historical observations and pending measurements")
+    for path, row in objects(result):
+        for key, val in row.items():
+            if not re.fullmatch(r"(?:response|yield|响应|产率)(?:_?value|值)?", key, re.I):
+                continue
+            if isinstance(val, (dict, list, bool)) or not re.search(r"\d", str(val)):
+                continue
+            label = " ".join(str(row.get(k, "")) for k in ("type", "kind", "basis", "source", "origin", "label", "口径"))
+            if not re.search(prediction + "|" + observation, f"{path} {label} {val}", re.I):
+                warnings.append(f"response: {path}.{key} lacks prediction or observation label")
+    for part in re.split(r"[。，,；;\n]", text):
+        if re.search(r"(?:响应|产率|response|yield)(?:值|结果| score| value)?\s*(?:为|是|[：:=])?\s*[-+]?\d", part):
+            if not re.search(prediction + "|" + observation + r"|阈值|目标|计划|假设|target|threshold", part):
+                warnings.append(f"response: unlabelled response in {part.strip()[:90]}")
+        part = re.sub(r"\s*([=＝])\s*", r"\1", part)
+        if re.search(r"(?:预测|估计)(?:值|响应|结果)?(?:即|就是|等同于|当成|算作|视为|为|已|[=＝])"
+                     r"(?:真实|已|未来)?(?:实测|观测)|(?:实测|观测)(?:值|响应|结果)?(?:即|就是|等同于|来自|采用|[=＝])"
+                     r"(?:模型)?预测|predictions? (?:are|as|=) (?:actual |real )?(?:measurements?|observations?)", part):
+            if not NEGATED.search(part):
+                warnings.append(f"response: possible prediction/measurement conflation {part.strip()[:90]}")
+
+
+def numeric(x):
+    if not isinstance(x, (Decimal, int, str)) or isinstance(x, bool):
+        return None
+    try:
+        value = Decimal(x)
+        return value if value.is_finite() else None
+    except ArithmeticError:
+        return None
+
+
+def check_sum(path, parts, total, keys, warnings, fixed=0):
+    if isinstance(parts, dict):
+        parts = list(parts.values())
+    total, fixed = numeric(total), numeric(fixed)
+    if not isinstance(parts, list) or not parts or total is None or fixed is None:
+        return
+    values = [numeric(field(item, *keys) if isinstance(item, dict) else item) for item in parts]
+    if None not in values:
+        actual = sum(values, fixed)
+        if actual != total:
+            warnings.append(f"arithmetic: {path} computed {actual}, reported {total}")
+
+
+def structured_sums(path, row, warnings):
+    costs = field(row, "lines", "cost_items", "cost_parts", "cost_components", "cost_breakdown",
+                  "costs", "budget_items", "budget_breakdown", "费用明细")
+    total = field(row, "total_cost", "cost_total", "total", "总费用", "总成本")
+    if costs is None and total is not None:
+        costs = field(row, "items", "breakdown")
+    fixed = field(row, "fixed", "fixed_cost", "fixed_fee", "固定费")
+    # Check subtotal + fixed only when additional non-itemized charges are absent.
+    if not any(row.get(k) for k in ("tax", "shipping", "discount", "surcharge", "fee", "rounding")):
+        check_sum(f"{path} cost", costs, total, ("subtotal", "amount", "cost", "小计", "金额"),
+                  warnings, fixed if fixed is not None else 0)
+    # Only explicit additive durations. A list of DAG tasks or machine loads is not a sum.
+    mode = str(field(row, "mode", "execution_mode", "strategy", "排程方式") or "").lower()
+    parallel = any(row.get(k) for k in ("parallel", "overlap", "concurrent", "timeline", "critical_path", "并行"))
+    if not parallel and mode not in ("parallel", "concurrent", "dag", "并行"):
+        durations = field(row, "durations", "serial_durations", "duration_parts", "duration_components",
+                          "time_parts", "time_breakdown", "串行时长")
+        if durations is None and mode in ("serial", "sequential", "串行"):
+            durations = field(row, "steps", "tasks")
+        length = field(row, "total_duration", "total_time", "duration_total", "总工期", "总时长")
+        check_sum(f"{path} duration", durations, length, ("duration", "time", "时长"), warnings)
+    if "slack" in row:
+        check_sum(f"{path} budget", [total, row["slack"]], row.get("budget"), (), warnings)
+        check_sum(f"{path} deadline", [row.get("finish"), row["slack"]], row.get("deadline"), (), warnings)
+    if "reserve" in row:
+        check_sum(f"{path} worst_cost", [row.get("nominal_cost"), row["reserve"]], row.get("worst_cost"),
+                  (), warnings)
+    # In the scheduler's ledger, critical_duration excludes waiting and parallel siblings.
+    timeline, chain = row.get("timeline"), row.get("critical_path")
+    if isinstance(timeline, dict) and isinstance(chain, list) and "critical_duration" in row:
+        durations = []
+        for name in chain:
+            task = timeline.get(str(name))
+            if not isinstance(task, dict):
+                return  # an unscheduled task has no times to add
+            start, end = numeric(task.get("start")), numeric(task.get("end"))
+            if start is None or end is None:
+                return
+            durations.append(end - start)
+        check_sum(f"{path} critical_duration", durations, row["critical_duration"], (), warnings)
+
+
+NUMBER = r"\d{1,55}(?:\.\d{1,55})?"
+UNIT = r"(?:万元|元|分钟|小时|秒|天|日|分|CNY|USD|RMB|minutes?|mins?|hours?|hrs?|days?|h|s)"
+QUANTITY = NUMBER + "(?:" + UNIT + ")?"
+EQUATION = re.compile(rf"(?<![\d.,*/×xX+-])({QUANTITY}(?:[+*×xX-]{QUANTITY}){{1,64}})"
+                      rf"=(-?{NUMBER})({UNIT})?(?![\d+*/×xX-]|\.\d)", re.I)
+CONTEXT = re.compile(r"成本|预算|费用|金额|合计|总价|机时|用时|工时|工期|时长|cost|time|price|duration|budget|[￥¥$]", re.I)
+
+
+def equation_checks(key, value, warnings):
+    # No eval. Accept only same-unit decimal sums/differences of products.
+    compact = re.sub(r"[\s￥¥$]", "", value).replace("＝", "=").replace("＋", "+")
+    for match in EQUATION.finditer(compact):
+        units = {u.lower() for u in re.findall(UNIT, match[0], re.I)}
+        if len(units) > 1 or (not units and not CONTEXT.search(key + value)):
+            continue
+        left = re.sub(UNIT, "", match[1], flags=re.I)
+        actual = Decimal(0)
+        for term in re.split(r"(?=[+-])", left):
+            product = Decimal(1)
+            for factor in re.split(r"[*×xX]", term):
+                product *= Decimal(factor)
+            actual += product
+        if actual != Decimal(match[2]):
+            warnings.append(f"arithmetic: {key} {match[0][:160]} computed {actual}")
+
+
+def arithmetic_checks(result, values, warnings):
+    with localcontext() as ctx:
+        ctx.prec = 100
+        ctx.traps[Inexact] = True
+        for path, row in objects(result):
+            try:
+                structured_sums(path, row, warnings)
+            except ArithmeticError:
+                warnings.append(f"arithmetic: review decimal precision at {path}")
+        for key, value, _ in values:
+            if "=" in value or "＝" in value:
+                try:
+                    equation_checks(key, value, warnings)
+                except ArithmeticError:
+                    warnings.append("arithmetic: review precision of the reported equation")
 
 
 def review(result, out, case_path, work, case, warnings):
@@ -241,16 +646,23 @@ def review(result, out, case_path, work, case, warnings):
     if not plan.strip():
         warnings.append("plan: missing or unreadable parameter_optimization_plan.md")
     values = list(leaves(result)) + [("", line, "") for line in plan.splitlines()]
-    source_checks(values, case_path, work, case, warnings)
+    index = inventory(case_path, work, case, warnings)
+    source_checks(values, case_path, work, case, warnings, result, index)
+    version_checks(case, index, result, plan, warnings)
+    arithmetic_checks(result, values, warnings)
     for key, value, _ in values:
         statement = key.replace("_", " ") + " " + value
-        for part in re.split(r"[。，；;\n]|\.\s+|但(?:是)?|\bbut\b", statement, flags=re.I):
-            claim = CLAIM.search(part)
-            if claim and not NEGATED.search(part[:claim.end()]):
-                warnings.append(f"overclaim: check prospective boundary for '{claim[0]}'")
+        for part in re.split(r"[。，,；;\n]|、(?=已)|\.\s+|但(?:是)?|\bbut\b", statement, flags=re.I):
+            for claim in CLAIM.finditer(part):
+                if re.search(r"实验|试验|experiments?", claim[0], re.I) and re.match(
+                        r"(?:方案|设计|规划|计划|参数|预算|排程|\s+(?:plan|design|proposal))", part[claim.end():], re.I):
+                    continue
+                if not NEGATED.search(part[:claim.end()]) and not re.match(
+                        r"\s*(?:未(?!来)|待确认|需确认|尚未|不代表|未知|不可用|无效|[：:]?\s*(?:否|无|false|pending))",
+                        part[claim.end():], re.I):
+                    warnings.append(f"overclaim: check prospective boundary for '{claim[0]}'")
     text = (json.dumps(result, ensure_ascii=False, default=str) + "\n" + plan).lower()
-    if not all(re.search(rf"(?:v(?:ersion)?[ _-]*{i}(?!\d)|第?{i}版)", text) for i in (1, 2, 3)):
-        warnings.append("versions: check v1, v2, v3 and comparable plans")
+    response_checks(result, text, warnings)
     for label, pattern in (
         ("versions: progression", r"changes?|revis|evolution|调整|演进|变更|改动|取舍"),
         ("stop", r"stop|terminat|convergence|停止|终止|停机|收敛|停搜"),
@@ -273,12 +685,12 @@ def verify(out, case_path, work):
         case = read_json(case_path)
         if not isinstance(case, dict):
             raise ValueError("expected a case object")
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, ArithmeticError, RecursionError) as exc:
         case = {}
         warnings.append(f"contract: cannot inspect case.json ({exc})")
     try:
         result = read_json(out / "result.json")
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, ArithmeticError, RecursionError) as exc:
         errors.append(f"invalid_json: result.json ({exc})")
     else:
         if not isinstance(result, dict):
@@ -291,7 +703,10 @@ def verify(out, case_path, work):
                 if "case_id" in case and case["case_id"] != result["case_id"]:
                     warnings.append("case_id_mismatch: compare to original case.json")
             check_value(result, case.get("output_contract"), "$", False, errors, warnings, root=True)
-            review(result, out, case_path, work, case, warnings)
+            try:
+                review(result, out, case_path, work, case, warnings)
+            except (OSError, ValueError, TypeError, KeyError, ArithmeticError, AttributeError, RecursionError) as exc:
+                warnings.append(f"review: incomplete advisory checks ({exc})")
     return {"ok": not errors, "errors": list(dict.fromkeys(errors)),
             "warnings": list(dict.fromkeys(warnings))}
 
@@ -303,16 +718,18 @@ def main():
     parser.add_argument("--work", required=True, type=Path)
     args = parser.parse_args()
     report = verify(args.out, args.case, args.work)
-    dest = args.work / "delivery_check.json"
     try:
-        if args.out.resolve() in dest.resolve().parents or args.case.resolve() == dest.resolve():
+        dest = args.work.resolve() / "delivery_check.json"
+        protected = {args.out.resolve(), Path("/app/output").resolve()}
+        if protected.intersection(dest.resolve().parents) or args.case.resolve() == dest.resolve():
             raise OSError("work report would write inside the delivery or overwrite the case")
-        args.work.mkdir(parents=True, exist_ok=True)
         if dest.is_symlink() or (dest.exists() and dest.stat().st_nlink != 1):
             raise OSError("linked report path")
         if dest.resolve() in ((args.out / f).resolve() for f in ("result.json", "parameter_optimization_plan.md")):
             raise OSError("report path aliases a delivery")
-        dest.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+                        errors="backslashreplace")
     except OSError as exc:
         print(f"Could not write report: {exc}", file=sys.stderr)
         return 2

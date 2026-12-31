@@ -1,0 +1,25 @@
+version: "1.0"
+skill: faithful-scientific-rewrite
+runtime:
+  harness: DeepSeek Harness
+  python: ">=3.9"
+  dependencies: []
+  network: false
+  model: "使用运行平台分配的模型，记录可见版本，未知记为未披露"
+  sampling: "沿用平台参数，记录可见的温度与随机种子，未知记为未披露"
+paths:
+  skill: /skills/weekly-skill
+  inspect: /skills/weekly-skill/scripts/inspect_docx_rewrite.py
+  verify: /skills/weekly-skill/scripts/verify_delivery.py
+  input: /input
+  inventory: /app/work/rewrite_inventory.json
+  output: /app/output/result.json
+  readable: /app/output/faithful_rewrite.md
+  diagnostics: /app/work/delivery_check.json
+source: "当前案例授权的 Word、JSON、Markdown 或纯文本材料与公共说明。无外部语料。"
+defaults:
+  language: "按作者要求，缺省沿用原文"
+  genre: "按当前稿件章节功能确定"
+  scope: "按作者委托限定编号段，未编号段只读"
+  locks: "逐字锁与事实约束按当前稿件、批注和案例元数据合并核对"
+  contract: "按当前 case.json 及公共输出要求"

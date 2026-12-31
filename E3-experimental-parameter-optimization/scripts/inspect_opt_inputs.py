@@ -48,6 +48,217 @@ TERMS = {
 }
 PATTERNS = {k: re.compile(v, re.I) for k, v in TERMS.items()}
 
+# Narrower than the general clues. A match is a cue to review a clause, never
+# an assertion that the condition applies to any particular plan.
+HIDDEN = {k: re.compile(v, re.I) for k, v in {
+    "exclusive_window": r"独占|独享|预约|时窗|预订|不可共享|禁止重叠|不得重叠|不得并行|不可并行|排他|"
+                        r"exclusiv|(?<!p)reserv|book(?:ing|ed)|windows?|time[ _-]?slot|blackout|no[ _-]?overlap",
+    "changeover": r"清洗|清洁|冲洗|换线|换型|切换|缓冲|清场|冷却|换批|"
+                  r"clean|wash|purge|flush|rinse|change[ _-]?over|switch|buffer|cool[ _-]?down|set[ _-]?up|turnaround",
+    "pack_minimum": r"起订|起购|最低采购|最少采购|整[包箱套盒袋批]|按[包箱盒]|每[包箱盒]|包装|"
+                    r"pack|moq|min(?:imum)?[ _-]?(?:order|purchase|lot)|lot[ _-]?size|whole[ _-]?box",
+    "parallel_limit": r"并行|并发|同时|工位|通道|通量|产能|容量|"
+                      r"parallel|concurren|simultaneous|capacity|throughput|channels?|max[ _-]?slots?",
+    "interlock": r"互锁|联锁|互斥|安全|温度|压力|耐温|耐压|超温|超压|禁配|"
+                 r"interlock|safety|incompatib|mutex|temperature|pressure|(?:^|[^a-z])temp(?:[^a-z]|$)|"
+                 r"(?:^|[^a-z])[TP]\s*[<>=≤≥]|℃|°C|[kM]Pa\b",
+    "control": r"对照|空白|阴性|阳性|参照组|基准组|control(?!ler)|blanks?|baseline[ _-]?group",
+    "retest": r"复测|重测|复验|重试|重复|复检|平行样|确认实验|确认试验|"
+              r"re[ _-]?(?:test|run|measure|check|peat|tr(?:y|ies))|replicat|confirmation",
+}.items()}
+NOTE = re.compile(r"备注|说明|脚注|附注|注[:：]|注\d|[＊*†‡※]|(?:foot|end)?note|remark|memo|comment", re.I)
+NUMBER = re.compile(r"(?<![A-Za-z0-9.])[-+−]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?")
+CLAUSE_BREAK = re.compile(r"[;；。！？\n]|[，,、](?!\s*[+\-−]?\d)")
+GROUP = re.compile(r"(?:versioned|original|input)?(?:candidate|proposed|alternative|候选|备选|原始)?"
+                   r"(?:plans?|candidates?|versions?|proposals?|方案|候选|版本)(?:ids?|list|versions|列表|清单|版本)?")
+PLAN_IDS = ("candidateid", "planid", "candidateplanid", "proposalid", "candidatecode",
+            "候选方案id", "候选id", "方案id", "候选编号", "候选方案编号", "方案编号", "方案号")
+GENERIC_IDS = ("id", "编号", "code", "label", "name", "名称", "方案", "候选", "候选方案", "plan", "candidate")
+PLAN_LABELS = {"candidate", "plan", "候选", "方案", "候选方案"}
+VERSIONS = ("version", "versionid", "versionno", "versionnumber", "planversion", "candidateversion",
+            "candidateplanversion", "revision", "rev", "ver", "planrev", "版本", "版本号", "方案版本",
+            "候选版本", "候选方案版本", "方案版本号")
+TEXT_ID = re.compile(
+    r"(?:(?<![a-z])(?:candidate(?:[ _-]?plan)?|plan|proposal)(?=id|code|[^a-z])|候选(?:方案)?|备选(?:方案)?|方案)"
+    r"(?:[ _-]?(?:id|编号|号|code))?[\s:=：#'\"“为_-]*"
+    r"([a-z0-9][a-z0-9_.-]*|[甲乙丙丁戊己庚辛壬癸])", re.I)
+TEXT_VERSION = re.compile(
+    r"(?:(?:版本号?|(?<![a-z])(?:version|rev(?:ision)?|ver))[.\s:=：#'\"“为_-]*|(?<![a-z0-9])(?=v\d))"
+    r"([a-z]*\d+[0-9a-z]*(?:[._-][0-9a-z]+)*|[a-z](?![0-9a-z]))", re.I)
+
+
+def key_name(label):
+    return re.sub(r"[\W_]+", "", label.casefold())
+
+
+def pointer_at(parent, key):
+    return parent + "/" + str(key).replace("~", "~0").replace("/", "~1")
+
+
+def index_refs(rec, candidates, constraints, tree=None):
+    """Keep the identity tuple together. Do not fill missing cells from nearby versions."""
+    path = rec["path"]
+    plan_file = bool(re.search(r"candidate|plans?(?:[ _.-]|$)|候选|方案", path, re.I))
+
+    def clause(loc, text, context="", owner=None):
+        if not text.strip():
+            return
+        scope = context + " " + text
+        parts = None
+        for kind, pattern in HIDDEN.items():
+            if not pattern.search(scope):
+                continue
+            # Keep the entire line for verification, but do not mix numbers
+            # from clearly separate clauses. Never infer a comparator or unit.
+            if parts is None:
+                parts = CLAUSE_BREAK.split(text)
+            selected = parts if pattern.search(context) else [p for p in parts if pattern.search(p)]
+            constraints.append(dict(path=path, locator=loc, text=text, context=context,
+                                    candidate_locator=owner, kind=kind, note=bool(NOTE.search(scope)),
+                                    numbers=[n for p in selected for n in NUMBER.findall(p)]))
+
+    def identity(loc, text, ident, version):
+        if ident[0] is not None or version[0] is not None:
+            candidates.append(dict(path=path, locator=loc, text=text, id=ident[0], version=version[0],
+                                   id_locator=ident[1], version_locator=version[1]))
+
+    empty = (None, None)
+
+    def pair(fields, member=False, hint=empty, rev=empty):
+        def first(keys):
+            return next((fields[k] for k in keys if k in fields), empty)
+        ident = first(PLAN_IDS)
+        version = first(VERSIONS)
+        labelled = version != empty and ("id" in fields or fields.keys() & PLAN_LABELS)
+        if not member and ident == empty and not labelled:
+            return empty, empty
+        if ident == empty:
+            ident = first(GENERIC_IDS if hint == empty else ("id", "编号", "code"))
+        return (hint if ident == empty else ident), (rev if version == empty else version)
+
+    def inline(loc, text):
+        hits = list(TEXT_ID.finditer(text))
+        start = len(candidates)
+        for i, hit in enumerate(hits):
+            plan_id = hit[1].rstrip(".")
+            if plan_id.lower() in ("version", "id", "plan", "plans", "candidate", "candidates"):
+                continue
+            end = hits[i+1].start() if i+1 < len(hits) else len(text)
+            version = TEXT_VERSION.search(text, hit.end(), end)
+            if (not version and len(plan_id) > 1 and plan_id.islower() and plan_id.isalpha()
+                    and not re.search(r"[:=]|id|code", hit[0], re.I)):
+                continue
+            identity(loc, text, (plan_id, loc), (version[1], loc) if version else empty)
+        if len(candidates) == start and (plan_file or re.search(r"候选|方案|candidate|\bplan\b", text, re.I)):
+            for version in TEXT_VERSION.finditer(text):
+                identity(loc, text, empty, (version[1], loc))
+
+    def walk(data, ptr="", group="", member="", hint=empty, rev=empty, owner=None):
+        if isinstance(data, dict):
+            fields = {key_name(k): (str(v), pointer_at(ptr, k)) for k, v in data.items()
+                      if isinstance(v, (str, int)) and not isinstance(v, bool) and str(v).strip()}
+            ident, version = pair(fields, member or group, hint if member else empty, rev)
+            # Do not count the enclosing manifest's revision as a fourth plan.
+            if not member and any(isinstance(v, (list, dict)) and
+                                  key_name(k).endswith(("candidates", "plans", "候选方案"))
+                                  for k, v in data.items()):
+                ident, version, group = empty, empty, ""
+            found = ident != empty or version != empty
+            nested = any(key_name(k) in ("versions", "版本") and isinstance(v, (list, dict))
+                         for k, v in data.items())
+            if found:
+                owner = ptr or "/"
+                if version != empty or not nested:
+                    identity(owner, " | ".join(v for v, _ in (ident, version) if v is not None),
+                             ident, version)
+            for k, child in data.items():
+                name, loc = key_name(k), pointer_at(ptr, k)
+                if name == "outputcontract":
+                    continue  # Schema examples and required field names are not original plans.
+                if GROUP.fullmatch(name):
+                    versions = name.endswith(("versions", "版本"))
+                    walk(child, loc, group="versions" if versions else "plans",
+                         hint=ident if versions else empty, owner=owner)
+                elif group and not found:
+                    if group == "versions":
+                        walk(child, loc, member=group, hint=hint, rev=(k, loc), owner=owner)
+                    else:
+                        walk(child, loc, member=group, hint=(k, loc), owner=owner)
+                else:
+                    walk(child, loc, owner=owner)
+        elif isinstance(data, list):
+            for i, child in enumerate(data):
+                walk(child, pointer_at(ptr, i), member=group, hint=hint, owner=owner)
+        elif data is not None:
+            text = data if isinstance(data, str) else json.dumps(data)
+            clause(ptr or "/", text, ptr, owner)
+            if member and not isinstance(data, bool) and text.strip() and not re.search(
+                    r"\.(?:pdf|csv|tsv|jsonl?|ya?ml|xlsx|md|txt)$", text, re.I):
+                if member == "versions":
+                    identity(ptr, text, hint, (text, ptr) if rev == empty else rev)
+                else:
+                    identity(ptr, text, (text, ptr), empty)
+            elif isinstance(data, str) and NOTE.search(ptr):
+                inline(ptr, text)
+
+    def table_row(loc, cells, headers, raw=""):
+        labels = {col: v.strip() for col, (v, _) in cells.items()}
+        keys = {key_name(v) for v in labels.values()}
+        if not headers or keys.intersection(PLAN_IDS + VERSIONS):
+            for value, ref in cells.values():
+                if NUMBER.search(value):
+                    clause(ref, value)
+            return labels
+        fields = {key_name(headers.get(col, "")): (v.strip(), ref)
+                  for col, (v, ref) in cells.items() if v.strip()}
+        ident, version = pair(fields, plan_file or fields.keys() & PLAN_LABELS or fields.keys() & set(VERSIONS))
+        owner = loc if ident != empty or version != empty else None
+        if owner:
+            identity(loc, raw or " | ".join(v for v, _ in cells.values()), ident, version)
+        for col, (value, ref) in cells.items():
+            header = headers.get(col, "")
+            clause(ref, value, header, owner)
+            if NOTE.search(header):
+                inline(ref, value)
+        return headers
+
+    headers = {}
+    if rec.get("json_valid"):
+        if tree is None:
+            tree = json.loads(rec["text"], parse_float=str)
+        walk(tree, group="plans" if plan_file else "")
+    elif "rows" in rec:
+        for i, row in enumerate(rec["rows"], 1):
+            cells = {j: (v, f"row {i} col {j}") for j, v in enumerate(row, 1)}
+            headers = table_row(f"row {i}", cells, headers)
+    elif "sheets" in rec:
+        for tab in rec["sheets"]:
+            prefix, headers = tab["name"] + "!", {}
+            for row in tab["rows"]:
+                cells = {re.sub(r"\d+$", "", coord): (v, prefix + coord) for coord, v in row.items()}
+                headers = table_row(prefix + next(iter(row)), cells, headers)
+    else:
+        for loc, text, _ in locate(rec):
+            if path.lower().endswith(".jsonl"):
+                try:
+                    row = json.loads(text, parse_float=str)
+                except ValueError:
+                    pass  # The raw line remains searchable.
+                else:
+                    walk(row, loc + "#", member="plans" if plan_file else "")
+                    continue
+            if "|" in text:
+                columns = text.strip().strip("|").split("|")
+                if re.fullmatch(r"[-|: \t]+", text):
+                    continue
+                if headers or {key_name(v) for v in columns}.intersection(PLAN_IDS + VERSIONS):
+                    cells = {i: (v.strip(), loc) for i, v in enumerate(columns)}
+                    headers = table_row(loc, cells, headers, text)
+                    continue
+            headers = {}
+            clause(loc, text)
+            inline(loc, text)
+
 
 def decode(data):
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -62,8 +273,7 @@ def json_entries(value, pointer=""):
     if isinstance(value, (dict, list)) and value:
         items = value.items() if isinstance(value, dict) else enumerate(value)
         for k, v in items:
-            escaped = str(k).replace("~", "~0").replace("/", "~1")
-            yield from json_entries(v, pointer + "/" + escaped)
+            yield from json_entries(v, pointer_at(pointer, k))
     else:
         yield pointer or "/", json.dumps(value, ensure_ascii=False)
 
@@ -75,7 +285,7 @@ def finite_number(token):
     return n
 
 
-def locate(rec):
+def locate(rec, tree=None):
     if "pages" in rec:
         for page in rec["pages"]:
             for i, line in enumerate(page["text"].splitlines(), 1):
@@ -92,7 +302,9 @@ def locate(rec):
             yield f"row {i}", json.dumps(row, ensure_ascii=False), " ".join(rec["rows"][0])
     elif rec["path"].lower().endswith(".json") and rec.get("json_valid"):
         # Preserve lexical precision of decimal tokens in candidate evidence.
-        for pointer, value in json_entries(json.loads(rec["text"], parse_float=str)):
+        if tree is None:
+            tree = json.loads(rec["text"], parse_float=str)
+        for pointer, value in json_entries(tree):
             yield pointer, value, ""
     else:
         for i, line in enumerate(rec["text"].splitlines(), 1):
@@ -491,8 +703,13 @@ def inspect_file(path, rec, out, warn, scan_deadline):
         rec["text"], rec["encoding"] = decode(data)
         if suffix in (".csv", ".tsv"):
             csv.field_size_limit(2**31 - 1)
-            rec["rows"] = list(csv.reader(io.StringIO(rec["text"], newline=""),
-                                          delimiter="," if suffix == ".csv" else "\t"))
+            rows = csv.reader(io.StringIO(rec["text"], newline=""), delimiter="," if suffix == ".csv" else "\t")
+            rec["rows"], rec["row_lines"] = [], []
+            first = 1
+            for row in rows:
+                rec["rows"].append(row)
+                rec["row_lines"].append([first, rows.line_num])
+                first = rows.line_num + 1
         if suffix == ".json":
             value = json.loads(rec["text"], parse_constant=finite_number, parse_float=finite_number)
             rec["json_valid"] = True
@@ -503,6 +720,7 @@ def inspect_file(path, rec, out, warn, scan_deadline):
 
 def inspect(root, out):
     files, warnings, case = [], [], {}
+    candidates, constraints = [], []
     clues = {k: [] for k in TERMS}
     scan_deadline = time.monotonic() + 150
     for path in sorted(root.rglob("*")):
@@ -522,19 +740,22 @@ def inspect(root, out):
             value = inspect_file(path, rec, out, warn, scan_deadline)
             if rel == "case.json" and isinstance(value, dict):
                 case = value
-            for loc, text, context in locate(rec):
+            tree = json.loads(rec["text"], parse_float=str) if rec.get("json_valid") else None
+            for loc, text, context in locate(rec, tree):
                 if not text.strip():
                     continue
                 search = " ".join((rel, loc, context, text))
                 for k, regex in PATTERNS.items():
                     if regex.search(search):
                         clues[k].append(dict(path=rel, locator=loc, text=text))
+            index_refs(rec, candidates, constraints, tree)
         except Exception as exc:
             warn(f"review original ({type(exc).__name__}: {exc})")
     if "case_id" not in case or "output_contract" not in case:
         warnings.append("case.json: check case_id and output_contract against original")
     contract = case.get("output_contract")
     return dict(case_id=case.get("case_id"), output_contract=contract,
+                candidate_refs=candidates, constraint_refs=constraints,
                 contract_fields=contract_fields(contract), files=files, clues=clues, warnings=warnings)
 
 
@@ -546,6 +767,9 @@ def main():
     root, out = args.input.resolve(), args.out.resolve()
     if not root.is_dir() or root == out or root in out.parents or out in root.parents:
         parser.error("use a readable input directory and separate work directory")
+    delivery = Path("/app/output").resolve()
+    if out == delivery or delivery in out.parents:
+        parser.error("the input inventory belongs in work, never in the delivery directory")
     out.mkdir(parents=True, exist_ok=True)
     dest = out / "opt_inputs.json"
     if dest.is_symlink() or (dest.exists() and dest.stat().st_nlink != 1):
@@ -555,6 +779,7 @@ def main():
         json.dump(index, f, ensure_ascii=False, indent=2, allow_nan=False)
         f.write("\n")
     print(json.dumps(dict(index=str(dest), files=len(index["files"]), case_id=index["case_id"],
+                          candidate_refs=len(index["candidate_refs"]), constraint_refs=len(index["constraint_refs"]),
                           contract_fields=index["contract_fields"], warnings=len(index["warnings"]))))
 
 
