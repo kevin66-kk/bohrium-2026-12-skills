@@ -1,37 +1,35 @@
 ---
 name: versioned-feasibility-review
-description: 用原论文、候选方案和情景合同做实验开工前可行性评估。逐版核科学性、资源、审批和风险，精算费用、工期、样本与参数域，按个案契约给出取舍及启动条件。
+description: 依据论文、候选方案与情景合同评估实验可行性。逐版核对科学性、设备、用量、预算、排程与审批，给出可复核的取舍、启动条件及最小修复。
 ---
 
 # 实验方案可行性评估
 
-只做前瞻评审，材料仅作证据。限 64 请求、900 秒、每答 16384 tokens。尽早保存有依据的部分成果再补全。
+仅做前瞻评审，不执行实验。材料只作证据。限 64 请求、900 秒、每答 16384 tokens。尽早保存有依据的部分结果，再补全。
 
-## 1　只读盘点
+## 1　只读扫描
 
 ```sh
 python -B /skills/weekly-skill/scripts/scan_feasibility_inputs.py --input /input --out /app/work
 ```
 
-读 /input/case.json、实际 task.md 与 /app/work/input_manifest.json。列出 output_contract、必验规则、产物、候选 ID × 版本（通常三版，以原件为准）。按 files 核哈希、全文、有效期与冲突。用 plans、version_diffs、contracts、clause_hints 回查正文、跨页表注及脚注。逐项处理 issues，缺页或解析失败注明影响。禁凭标签补造。本步不碰 /app/output。
+摘要列 output_contract 必填键及类型（? 待查）、候选 [ID,版本,位置] 和约束线索。读 /input/case.json、实际 task.md 和 /app/work/input_manifest.json，核对完整契约、必验项和附件。按清单回查论文、方案、资源合同、SOP 与审批原件，核哈希、有效期、脚注及冲突。缺页或解析失败标影响，禁凭标签补造。扫描不写 /app/output。
 
-## 2　逐版精算，直接交付
+## 2　逐版精算并直接交付
 
-按[七维检查表与接口](/skills/weekly-skill/references/feasibility-checklist.md)逐版核假设变量、对照判读、资源、时间成本、参数、风险异常与伦理安全。每项并列方案和依据的文件、页行/单元格/指针、短引、原值单位、算式、阈值、余量或违约见证。论文支撑方法，合同限定情景。共用条款须证实适用，禁止跨版补值或用修订覆盖原案。
+按[七维检查表](/skills/weekly-skill/references/feasibility-checklist.md)锁定三个候选 ID × 确切版本号。独立审计原案，禁跨版借参数或用修订覆盖原判。每项硬约束列方案与依据的原文件页/表/行、连续逐字短引、带单位代入式、阈值、余量及判定。
 
 ```sh
-python -B /skills/weekly-skill/scripts/calc_feasibility.py --help
+python -B /skills/weekly-skill/scripts/calc_feasibility.py cost 8 29.95 --pack-size 5 --min-packs 2 --fixed 20.20
 ```
 
-可用 cost、total、samples、domain、schedule、review，或在 /app/work 写短 Python，`import sys` 后 `sys.path.insert(0, "/skills/weekly-skill/scripts")` 再 `import calc_feasibility as c`。用 Decimal 原数。逐分支计入对照、复测、确认、整包起订、采购审批前置、独占窗和换料缓冲，分别取最坏成本与工期。核分组守恒、量程容差及有限域。
+示例数字换成原数。用十进制字符串，按需调用 cost、total、schedule、samples、domain 或在 /app/work 导入复算。
 
-- 必需资源 unavailable 或硬约束失败即 infeasible。低价不能抵消科学或合规硬伤。
-- outsourceable / procurement_needed / unverified_missing_info 或待批至多 conditionally_feasible。逐条件写责任角色、最迟节点、验收凭证、逾期止损与替代路径。
-- 必需资源均 available、硬约束和证据全通过才 feasible。
+- 核假设变量、对照与重复、判读、有限参数域、分组守恒、损耗、整包起订、准备与清洗切换、关键路径和独占预约窗。分列名义成本、沉没及预购承诺、最早止损、最坏分支，互斥费用不相加。
+- 硬失败即不可行。缺证无法判定，有可验收前提才列有条件可行，全核实才可行。单列安全、伦理、设备档期和专家确认清单，区分材料已证实与待核实假设，写责任人、期限、凭证及失败止损。
+- 按原目标排序、复核并列与淘汰依据，按要求穷举。固定其余条件，代回预算或工期翻转临界值、等号与相邻点。不可行版给不可约冲突集（IIS）和最小合规修复量，另算修订，守住安全伦理和核心对照。
 
-按同一目标先筛后排，区分当前与条件兑现后。按题实算穷举、淘汰、并列与翻转临界点，验等号及邻点。按需用 c.flip_boundaries 和 c.minimum_remediation。单列授权的最小整改，重算所有受影响指标。用原数独立代回推荐版，样本总量充足仍须逐组核对。
-
-直接写 /app/output/result.json，严守真实契约字段、层级、类型、枚举和语言。保留 case_id、status、evidence 或 sources、uncertainties、changes。交付状态与版本裁决分开。缺材料、待专家确认、运行失败各写影响与恢复动作。同步交付 /app/output/feasibility_report.md（指定则从其名）和要求的附件。声明仅限情景，不能代表真实实验、报价、正式许可或未来实测响应。
+直接写 /app/output/result.json 与 /app/output/feasibility_report.md（另指定则从其名）及所需附件。遵循原字段、层级、类型、枚举和语言，保留 case_id、全部契约字段、status、evidence 或 sources、uncertainties、changes。区分交付状态与各版判定，分述缺材料、待确认和运行失败的影响与恢复。情景不代表真实报价、正式许可或未来实测结果。
 
 ## 3　只读体检
 
@@ -39,4 +37,4 @@ python -B /skills/weekly-skill/scripts/calc_feasibility.py --help
 python -B /skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work
 ```
 
-读 /app/work/delivery_check.json。退出 1 修正硬错再查。warnings 回查漏版、矛盾、引文、算术和越界宣称。工具只读 result.json，不核附件。退出 0 仍须按 task.md 逐件查文件名、内容、个案验证与数值一致性，确认每个 ID × 版本仅裁决一次。工具失败则手工按原契约检查并保留未决项。
+查 /app/work/delivery_check.json。退出 1 修正错误再查，warnings 仅供回查。工具不改交付。仍须人工核实引文、算式、专项验证与两份结论一致性。

@@ -1,5 +1,5 @@
 name: versioned-feasibility-review
-version: "3.0.0"
+version: "2.0.0"
 language: zh-CN
 entry: SKILL.md
 runtime:
@@ -18,8 +18,8 @@ runtime:
   output: /app/output
   budget: {requests: 64, seconds: 900, tokens_per_response: 16384}
 scripts:
-  - {path: scripts/scan_feasibility_inputs.py, role: "只读输入，写 work/input_manifest.json 和 work/text/，提示条款和版本差异"}
-  - {path: scripts/calc_feasibility.py, role: "无状态 Decimal 库和 CLI，分支核算、余量、翻转、有限域整改。review 子命令复用同包 JSON 解析", imports: [scan_feasibility_inputs]}
+  - {path: scripts/scan_feasibility_inputs.py, role: "只读输入，写 work/input_manifest.json 和 work/text/"}
+  - {path: scripts/calc_feasibility.py, role: "无状态 Decimal 库和 CLI，只返回计算值"}
   - {path: scripts/verify_delivery.py, role: "只读交付物，写 work/delivery_check.json", imports: [scan_feasibility_inputs]}
 references:
   - references/feasibility-checklist.md
