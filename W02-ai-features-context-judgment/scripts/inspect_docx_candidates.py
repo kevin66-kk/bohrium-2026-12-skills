@@ -36,7 +36,8 @@ def tokens(element, color=None):
                 for prop in props:
                     if tag(prop) == "highlight":
                         color = attr(prop, "val")
-    if name in {"commentRangeStart", "commentRangeEnd", "commentReference"}:
+    if name in {"commentRangeStart", "commentRangeEnd", "commentReference",
+                "footnoteReference", "endnoteReference"}:
         yield name, attr(element, "id"), None
     elif name == "t":
         yield "text", element.text or "", color
@@ -77,7 +78,7 @@ def span(p, start, end):
     return dict(paragraph_id=p["id"], start=start, end=end, text=p["text"][start:end])
 
 
-def read_story(doc, xml, part, comments, warnings):
+def read_story(doc, xml, part, comments, warnings, heading_styles):
     ps = doc["paragraphs"]
     active, points = {}, {}
     first = len(ps)
@@ -96,11 +97,13 @@ def read_story(doc, xml, part, comments, warnings):
         else:
             points.setdefault(cid, (i, offset))
 
-    def visit(node, table="", row=None, cell=None):
+    def visit(node, table="", row=None, cell=None, note=None):
         name = tag(node)
         if name in {"del", "moveFrom"}:
             return
-        if name == "tbl":
+        if name in {"footnote", "endnote"}:
+            note = name + ":" + attr(node, "id")
+        elif name == "tbl":
             table = "T" + str(len(doc["tables"]) + 1)
             doc["tables"].append(dict(id=table, part=part, rows=[]))
             row = cell = None
@@ -114,6 +117,23 @@ def read_story(doc, xml, part, comments, warnings):
             cell = len(cells)
         elif name == "p":
             p = dict(id="P" + str(len(ps) + 1), part=part, text="")
+            if note:
+                p["note"] = note
+            for props in node:
+                if tag(props) == "pPr":
+                    for prop in props:
+                        val = attr(prop, "val")
+                        if tag(prop) == "pStyle":
+                            p["style"] = val
+                            if val in heading_styles or is_heading_style(val):
+                                p["heading"] = True
+                                match = re.search("[1-9]$", val)
+                                level = heading_styles.get(val, int(match[0]) if match else 1)
+                                if level > 1:
+                                    p["heading_level"] = level
+                        if tag(prop) == "outlineLvl" and val.isdigit() and int(val) < 9:
+                            p["heading"] = True
+                            p["heading_level"] = int(val) + 1
             ps.append(p)
             if cell:
                 p["table"] = f"{table}/R{row}/C{cell}"
@@ -121,6 +141,10 @@ def read_story(doc, xml, part, comments, warnings):
             chunks, marks, highlights = [], [], []
             pos = 0
             for kind, s, color in runs(node):
+                if kind in {"footnoteReference", "endnoteReference"}:
+                    p.setdefault("note_refs", []).append(
+                        dict(note=kind[:-9] + ":" + s, offset=pos))
+                    continue
                 if kind != "text":
                     marks.append((kind, s, pos))
                     continue
@@ -141,7 +165,7 @@ def read_story(doc, xml, part, comments, warnings):
                 marker(kind, cid, len(ps) - 1, offset)
             # Text boxes have their own paragraphs, not part of the parent run text.
             for box in text_boxes(node):
-                visit(box)
+                visit(box, note=note)
             return
         elif name in {"commentRangeStart", "commentRangeEnd", "commentReference"}:
             cid = attr(node, "id")
@@ -151,7 +175,7 @@ def read_story(doc, xml, part, comments, warnings):
                 marker(name, cid, len(ps) - 1, len(ps[-1]["text"]))
             return
         for child in children(node):
-            visit(child, table, row, cell)
+            visit(child, table, row, cell, note)
 
     visit(xml)
     for cid, (i, offset) in {**points, **active}.items():
@@ -162,11 +186,30 @@ def read_story(doc, xml, part, comments, warnings):
             warnings.append(f"{doc['source']} 批注 {cid} 缺少范围终点")
 
 
+def is_heading_style(name):
+    return re.fullmatch(r"(?:heading|标题)\s*[1-9]?", name, re.I)
+
+
 def read_docx(path, source, warnings):
     doc = new_document(source)
     records = {}
     with ZipFile(path) as archive:
         parts = archive.namelist()
+        heading_styles = {}
+        if "word/styles.xml" in parts:
+            try:
+                for style in ET.fromstring(archive.read("word/styles.xml")):
+                    if tag(style) != "style":
+                        continue
+                    for prop in style.iter():
+                        val = attr(prop, "val")
+                        if tag(prop) == "name" and is_heading_style(val):
+                            level = re.search("[1-9]$", val)
+                            heading_styles[attr(style, "styleId")] = int(level[0]) if level else 1
+                        if tag(prop) == "outlineLvl" and val.isdigit() and int(val) < 9:
+                            heading_styles[attr(style, "styleId")] = int(val) + 1
+            except (ET.ParseError, BadZipFile) as err:
+                warnings.append(f"{source} 标题样式读取失败 {err}")
         if "word/comments.xml" in parts:
             try:
                 root = ET.fromstring(archive.read("word/comments.xml"))
@@ -181,9 +224,19 @@ def read_docx(path, source, warnings):
             x for x in parts if re.fullmatch(r"word/(?:header\d+|footer\d+|footnotes|endnotes)\.xml", x))
         for part in stories:
             try:
-                read_story(doc, ET.fromstring(archive.read(part)), part, records, warnings)
+                read_story(doc, ET.fromstring(archive.read(part)), part, records, warnings,
+                           heading_styles)
             except (KeyError, ET.ParseError, BadZipFile) as err:
                 warnings.append(f"{source} 无法读取 {part} {err}")
+    notes = {}
+    for p in doc["paragraphs"]:
+        if "note" in p:
+            notes.setdefault(p["note"], []).append(p["id"])
+    for p in doc["paragraphs"]:
+        for ref in p.get("note_refs", []):
+            ref["paragraph_ids"] = notes.get(ref["note"], [])
+            if not ref["paragraph_ids"]:
+                warnings.append(f"{source} {p['id']} 未找到注释 {ref['note']}")
     for record in records.values():
         record["quote"] = "\n".join(r["quote"] for r in record["ranges"])
         if not record["ranges"] and "point" not in record:
@@ -267,11 +320,12 @@ def inventory(root, work):
                    and root in p.resolve().parents and work not in p.resolve().parents
                    and p.suffix.lower() in {".json", ".txt", ".md", ".docx"}
                    and not p.name.startswith("~$"))
-    data, failures = {}, {}
+    data, failures, digests = {}, {}, {}
     for p in paths:
         if p.suffix.lower() != ".docx":
             try:
                 raw = p.read_bytes()
+                digests[p] = hashlib.sha256(raw).hexdigest()
                 text = raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
                 data[p] = json.loads(text) if p.suffix.lower() == ".json" else text
             except (ValueError, OSError) as err:
@@ -283,7 +337,7 @@ def inventory(root, work):
     ambiguous = not selected and len(ids) > 1
     if not selected and len(ids) == 1:
         selected = next(iter(ids))
-    notes, docs, metadata, files = [], [], {}, []
+    notes, docs, metadata, files, materials = [], [], {}, [], []
     if ambiguous:
         notes.append("发现多案且未指定 case_id；请逐案指定输入目录，禁止混合")
     for path in paths:
@@ -291,16 +345,22 @@ def inventory(root, work):
         scope = next((scopes[d] for d in path.parents if d in scopes), "")
         if ambiguous or (scope and selected and scope != selected and path != root / "case.json"):
             continue
-        if path in failures:
-            notes.append(f"{src} 读取失败 {failures[path]}")
-            continue
         obj = data.get(path)
         if selected and case_number(obj) and case_number(obj) != selected:
             continue
+        record = dict(source=src, sha256=digests.get(path), read_status="ok")
+        files.append(record)
+        if path in failures:
+            record.update(read_status="failed", error=failures[path])
+            notes.append(f"{src} 读取失败 {failures[path]}")
+            continue
         try:
-            files.append(dict(source=src, sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
             if path.suffix.lower() == ".docx":
+                record["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+                start = len(notes)
                 docs.append(read_docx(path, src, notes))
+                if len(notes) > start:
+                    record["read_status"] = "partial"
             elif path.name.lower() in {"task-instruction.txt", "output-requirements.md"}:
                 metadata[src] = obj
             else:
@@ -316,29 +376,43 @@ def inventory(root, work):
                 paragraphs = [dict(id=f"P{i}", text=t) for i, t in enumerate(as_paragraphs(obj), 1)]
                 if paragraphs:
                     docs.append(dict(new_document(src), paragraphs=paragraphs))
-        except (OSError, BadZipFile, RuntimeError, ValueError) as err:
+        except (OSError, BadZipFile, RuntimeError, ValueError, LookupError) as err:
+            record.update(read_status="failed", error=str(err))
             notes.append(f"{src} 解析失败 {err}")
+    revision = ""
     for src, obj in metadata.items():
         for o in walk_objects(obj):
+            if o.get("case_revision") and (not revision or Path(src).name == "input.json"):
+                revision = o["case_revision"]
             material = o.get("material")
             if not isinstance(material, dict):
                 continue
             name = value(material, "filename", "path").replace("\\", "/").split("/")[-1]
             if name:
-                exact = (root / src).parent / value(material, "path", "filename")
+                declared = value(material, "path", "filename").replace("\\", "/")
+                exact = ((root / src).parent / declared).resolve()
                 matches = [f for f in files if root / f["source"] == exact]
                 if not matches:
                     matches = [f for f in files if Path(f["source"]).name == name]
+                ref = dict(manifest=src, path=declared, expected_sha256=value(material, "sha256"),
+                           sha256=None, read_status="missing")
+                materials.append(ref)
                 if not matches:
                     notes.append(f"{src} 声明的原件未找到 {name}")
                 elif len(matches) > 1:
+                    ref["read_status"] = "ambiguous"
                     notes.append(f"{name} 有多份同名文件，须核对来源")
-                elif material.get("sha256") and matches[0]["sha256"] != material["sha256"]:
-                    notes.append(f"{name} SHA-256 与清单不符")
+                else:
+                    ref.update(matches[0])
+                    if ref["expected_sha256"] and ref["sha256"]:
+                        ref["sha256_match"] = ref["expected_sha256"].lower() == ref["sha256"]
+                        if not ref["sha256_match"]:
+                            notes.append(f"{name} SHA-256 与清单不符")
     if not any(p["text"].strip() for d in docs for p in d["paragraphs"]):
         notes.append("未读到稿件正文，不能据说明或候选清单编造判决")
-    return dict(case_id=selected, files=files, metadata=metadata, documents=docs, warnings=notes,
-                python=platform.python_version(), version="1.0")
+    return dict(case_id=selected, case_revision=revision, files=files, materials=materials,
+                metadata=metadata, documents=docs, warnings=notes,
+                python=platform.python_version(), version="2.0")
 
 
 def paragraph(doc, pid):
@@ -394,8 +468,10 @@ def record_anchor(item, doc, loc, via):
 
 def collect_labels(index, items):
     refs = {}
+    has_list = False
     for source, obj in index["metadata"].items():
         for cid, info, is_group in declarations(obj):
+            has_list |= not is_group
             item = items.setdefault(cid, anchored_record(cid))
             item["declarations"].append(dict(source=source, data=info))
             if is_group:
@@ -406,23 +482,38 @@ def collect_labels(index, items):
             if ref:
                 refs[ref] = cid
 
+    # A group mapping alone is only supplemental. A supplied candidate list
+    # constrains which Word labels can add anchors to the frozen records.
+    def allowed(cid, where):
+        if has_list and cid not in items:
+            index["warnings"].append(f"{where} 编号 {cid} 不在清单，回查冲突，未增项")
+            return False
+        return True
+
     prefix = re.escape(index["case_id"]) if index["case_id"] else r"[A-Za-z]+\d*"
     choices = [re.escape(x) for x in sorted(items, key=len, reverse=True)]
     choices.append(prefix + r"-\d+")
     pattern = re.compile(r"(?<![A-Za-z0-9_-])(?:" + "|".join(choices) + r")(?![A-Za-z0-9_-])")
+    crossref = re.compile(r"(?:示例|例如|比如|格式如|参照|参看|参考|参阅|详见|另见|见|对照|"
+                          r"同上项?|同|类似|比照|参见|关联到|引用|比较|仿照)"
+                          r"[\s:：]*(?:候选(?:编号|项|ID)?|编号)?[\s:：#【\[（(]*$", re.I)
     label = re.compile(r"(?:候选(?:项|编号|ID)?|candidate(?:_id)?|编号)[\s:：#【\[]*([A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*)", re.I)
     for doc in index["documents"]:
         source = doc["source"]
         for c in doc["comments"]:
-            found = list(dict.fromkeys(m.group() for m in pattern.finditer(c["text"])))
+            found = list(dict.fromkeys(m.group() for m in pattern.finditer(c["text"])
+                                       if not crossref.search(c["text"][:m.start()])))
             cid = refs.get(c["id"])
+            if not cid and len(found) > 1:
+                index["warnings"].append(f"{source} 批注 {c['id']} 引用多个编号，未推定主编号")
+                continue
             if not cid and found:
                 cid = found[0]
             if not cid and not index["case_id"]:
                 match = label.search(c["text"])
-                if match:
+                if match and not crossref.search(c["text"][:match.start(1)]):
                     cid = match[1]
-            if not cid:
+            if not cid or not allowed(cid, f"{source} 批注 {c['id']}"):
                 continue
             if len(found) > 1 or found and found[0] != cid:
                 index["warnings"].append(f"{source} 批注 {c['id']} 含多个或冲突的编号，须核对 {cid}")
@@ -430,11 +521,17 @@ def collect_labels(index, items):
             spans = [s for r in c["ranges"] for s in r["segments"]]
             if not spans and c.get("point"):
                 spans.append(c["point"])
-            item["labels"].append(dict(source=source, comment_id=c["id"], segments=spans))
+            item["labels"].append(dict(source=source, comment_id=c["id"], text=c["text"],
+                                       segments=spans))
             if "group" not in item:
                 for s in spans:
                     if s["text"]:
-                        record_anchor(item, doc, s, f"comment:{c['id']}")
+                        # Retain the full comment range in labels even if only a
+                        # short expression in the range is highlighted.
+                        marked = [h for h in hits(doc, s["paragraph_id"])
+                                  if s["start"] <= h["start"] and h["end"] <= s["end"]]
+                        target = marked[0] if len(marked) == 1 and len(spans) == 1 else s
+                        record_anchor(item, doc, target, f"comment:{c['id']}")
                     else:
                         h = nearby(doc, s)
                         if h:
@@ -443,7 +540,12 @@ def collect_labels(index, items):
             for m in pattern.finditer(p["text"]):
                 cid = m.group()
                 before = p["text"][:m.start()].rstrip()
-                if re.search(r"(?:例如|示例|比如|格式如)[\s:：【\[(（]*$", before):
+                if crossref.search(before):
+                    continue
+                if (SCOPE.search(p["text"]) and not hits(doc, p["id"]) and
+                        p["text"].strip(" \t【】[]") != cid):
+                    continue
+                if not allowed(cid, f"{source} {p['id']}"):
                     continue
                 if not before or before[-1] in "【[（(〔<〈《#|" or re.search(
                         r"(?:候选(?:编号|项|ID)?|编号|candidate(?:_id)?)\s*[:：]?\s*$", before, re.I):
@@ -466,6 +568,7 @@ def bind_group(item, docs, warnings):
     if not members or not all(members):
         warnings.append(f"{item['id']} 分组缺少可定位的成员文本")
         return
+    item["group_boundary"] = "按同段全体成员只判一次。段内枚举不自动等同连续正文段首排比 S10a。"
     options = []
     for doc in docs:
         labels = [s for lab in item["labels"] if lab["source"] == doc["source"]
@@ -560,7 +663,230 @@ def bind_single(item, docs, warnings):
             warnings.append(f"{item['id']} 有多处可能锚点，须回查批注与原文")
 
 
+# These are navigation hints, never classification rules. All coordinates
+# refer to unchanged paragraph text, including punctuation and whitespace.
+SECTION = re.compile(
+    r"(?:摘要|关键词|引言|前言|背景|绪论|文献综述|研究背景|研究问题|理论框架|概念界定|"
+    r"(?:研究|理论|核心)?(?:命题|假设|内容|设计|方法|意义|价值|目标|思路|方案)|"
+    r"(?:材料|对象|资料|数据)(?:与|及|和)方法|研究对象与方法|数据来源|统计分析|测量|"
+    r"(?:研究|主要)?结果(?:与讨论)?|讨论(?:与分析)?|(?:研究)?局限(?:性)?(?:与展望)?|"
+    r"(?:研究)?伦理(?:审查|声明|与安全|与隐私|边界|要求)?|管理建议|管理启示|"
+    r"(?:研究)?结[论语](?:与(?:建议|展望))?|参考文献|附录|"
+    r"abstract|introduction|(?:materials and )?methods?|results?|discussion|"
+    r"limitations?|ethics|conclusions?)", re.I)
+NUMBERING = re.compile(r"^(?:第[一二三四五六七八九十百\d]+[章节]|[（(][一二三四五六七八九十\d]+[）)]|"
+                       r"[一二三四五六七八九十]+[、.．]|\d+(?:\.\d+)*(?:[、.．]|\s+|(?=[\u4e00-\u9fff])))\s*")
+TOPICS = {
+    "设计与测量": r"设计|观察(?:性|研究|数据)|横断面|纵向|队列|随访|对照|随机|干预|样本|测量|互证|访谈|抽样|编码|实验|纳入|排除",
+    "结果与推论": r"结果显示|相关|关联|一致|差异|效应|因果|导致|证明|推断|推论|推及|解释|处方|建议|必须|应当|推广",
+    "限定与局限": r"局限|不足|混杂|偏[差倚]|外推|仅|限于|尚未|未能|不(?:能|可|代表|等于|适用|支持|宜)|尚无|缺乏|前提|例外|适用",
+    "伦理与否定": r"伦理|同意|授权|匿名|隐私|脱敏|退出|自愿|不得|禁止|严禁|并非|不用于|拒绝|撤回",
+    "定义与命题": r"定义|界定|指的是|是指|特指|区分|假设|命题|拟检验|待验证|操作化|理论框架",
+}
+SCOPE = re.compile(r"作者(?:要求|意见|说明|范围|指示|编辑)|(?:编辑|审校|修改|处理|可改|允许)(?:范围|要求|权限)|"
+                   r"(?:仅|只)(?:限|可|能|允许)?(?:处理|修改|审|编|改|复核|判断|高亮|黄色)|锁定|禁改|勿改|保护区|只读|"
+                   r"(?:不可|不得|禁止|不予|不允许|严禁|请勿|不作)(?:擅自)?[更修改删动编调]|须保留|必须保留")
+LOCK = re.compile(r"(?<!未)(?<!不)锁定|禁改|勿改|保护区|只读|原样保留|逐字保留|保持原样|"
+                  r"(?:不可|不得|禁止|不予|不允许|严禁|请勿|不作)(?:擅自)?[更修改删动编调]|须保留|必须保留")
+UNLOCK = re.compile(r"解除锁定|取消锁定|未锁定|非锁定|不锁定|无锁定|锁定(?:区|范围)?[：: ]*(?:无|没有|未设)")
+ZONE_END = re.compile(r"(?:锁定区?|保护区|禁改区)[】\]：: ]*(?:结束|止)|(?:结束|/)(?:锁定区?|保护区|禁改区)")
+ZONE_START = re.compile(r"(?:锁定区?|保护区|禁改区)[】\]：: ]*(?:开始|起)|^(?:【|\[)?(?:锁定区|保护区|禁改区)(?:】|\])?$")
+
+
+def story(p):
+    return p.get("part", "text"), p.get("note")
+
+
+def heading(p):
+    raw = p["text"].strip().lstrip("# ").strip()
+    content = NUMBERING.sub("", raw)
+    label = re.split(r"[：:]", content, maxsplit=1)[0].strip("【】[] ")
+    if SECTION.fullmatch(label):
+        return label
+    if p.get("heading") or (content != raw and len(content) <= 40
+                            and not re.search(r"[，。；！？：:]", content)):
+        return content
+    return ""
+
+
+def navigate(index, doc):
+    outline, cues = index["section_outline"], index["design_and_boundary_cues"]
+    source, section, last_story = doc["source"], None, None
+    stack = []
+    for p in doc["paragraphs"]:
+        title = heading(p) if not p.get("table") else ""
+        if story(p) != last_story:
+            stack.clear()
+        if title:
+            number = re.match(r"\s*(\d+(?:\.\d+)+)", p["text"])
+            level = p.get("heading_level", 1 + number[1].count(".") if number else 1)
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            stack.append((level, title))
+        if title or not section or story(p) != last_story:
+            section = dict(source=source, part=story(p)[0], title=title or p.get("note", "未标章题"),
+                           start=p["id"], end=p["id"])
+            outline.append(section)
+        last_story = story(p)
+        section["end"] = p["id"]
+        p["section"], p["section_start"] = section["title"], section["start"]
+        if len(stack) > 1:
+            p["parent_sections"] = [name for _, name in stack[:-1]]
+        for m in re.finditer(r"[^。！？!?\n]+[。！？!?]*", p["text"]):
+            topics = [k for k, pattern in TOPICS.items() if re.search(pattern, m[0])]
+            if topics:
+                cues.append(dict(span(p, *m.span()), source=source, section=p["section"],
+                                 topics=topics))
+
+
+def lock_clause(text):
+    """Separate explicit permissions from prohibitions in the same instruction."""
+    if re.search(r"可(?:以)?(?:修改|编辑|改动|改|调整)|允许(?:修改|编辑|改动)|未锁定|不锁定|解除锁定", text):
+        clauses = re.split(r"[，,。；;\n]", text)
+        return "。".join(c for c in clauses if LOCK.search(c) and not UNLOCK.search(c))
+    return "" if UNLOCK.search(text) else text
+
+
+def collect_requirements(index, doc):
+    """Retain source evidence separately from the manuscript and rule labels."""
+    src = doc["source"]
+    records = index["author_requirements"]
+
+    def capture(text, location, segments=(), lock=False, **extra):
+        locked = bool(lock or LOCK.search(lock_clause(text)))
+        records.append(dict(source=src, location=location, text=text, segments=list(segments),
+                            lock=locked, **extra))
+
+    for c in doc["comments"]:
+        if SCOPE.search(c["text"]) or LOCK.search(c["text"]) or re.search(r"作者|author", c.get("author", ""), re.I):
+            ranges = [s for r in c["ranges"] for s in r["segments"]]
+            capture(c["text"], "comment:" + c["id"], ranges, author=c.get("author", ""))
+    zone, seen_rows = None, set()
+    for p in doc["paragraphs"]:
+        text, pid = p["text"].strip(), p["id"]
+        if zone and (story(p) != zone[0] or ZONE_END.search(text)):
+            zone = None
+        if ZONE_END.search(text):
+            capture(text, pid)
+            records[-1]["lock"] = False
+            continue
+        if zone:
+            zone[1]["segments"].append(span(p, 0, len(p["text"])))
+        if not (SCOPE.search(text) or LOCK.search(text)):
+            continue
+        if p.get("table"):
+            row = row_key(p)
+            if row in seen_rows:
+                continue
+            seen_rows.add(row)
+            cells = same_row(doc, p)
+            capture(" | ".join(q["text"] for q in cells), row,
+                    paragraph_ids=[q["id"] for q in cells])
+        elif ZONE_START.search(text) and not UNLOCK.search(text):
+            capture(text, pid, lock=True)
+            zone = story(p), records[-1]
+        else:
+            capture(text, pid)
+            # An inline lock prefix marks this paragraph. A directive naming
+            # other paragraphs is resolved separately, never by proximity.
+            if records[-1]["lock"] and re.match(r"^[【\[](?:锁定区?|禁改区?|保护区|只读)[】\]]", text):
+                records[-1]["segments"].append(span(p, 0, len(p["text"])))
+    if zone:
+        index["warnings"].append(f"{src} {zone[1]['location']} 锁定区未见结束标记，须核对范围")
+
+
+def metadata_requirements(index):
+    keys = {"author_requirements", "author_instructions", "editing_scope", "edit_scope",
+            "editing_requirements", "author_editing_requirements",
+            "author_scope", "author_request", "作者要求", "作者范围", "编辑范围", "编辑要求"}
+    locks = {"locked", "locked_zones", "locked_ranges", "locked_sections", "locked_paragraphs",
+             "locked_zone", "locked_areas", "locked_content",
+             "locked_regions", "locked_ids", "锁定区", "锁定范围", "锁定要求", "禁改区"}
+    for src, obj in index["metadata"].items():
+        for o in walk_objects(obj):
+            for key in sorted(o.keys() & (keys | locks)):
+                val = o[key]
+                if val is True and value(o, "candidate_id", "id"):
+                    val = value(o, "candidate_id", "id")
+                for entry in val if isinstance(val, list) else [val]:
+                    if not entry:
+                        continue
+                    text = entry if isinstance(entry, str) else json.dumps(entry, ensure_ascii=False)
+                    index["author_requirements"].append(dict(
+                        source=src, location=key, text=text, segments=[],
+                        lock=bool(key in locks or LOCK.search(lock_clause(text))),
+                        target=entry if isinstance(entry, dict) else {}))
+
+
+def names_section(title, text, target, quotes):
+    if text == title or title in quotes or target.get("section") == title:
+        return True
+    literal = re.escape(title)
+    return (re.search(literal + r"[】》」” ]*(?:一?章|一?节|部分|段|全文|全节|锁定|不得|禁改|不可|只读)", text)
+            or re.search(r"(?:锁定|禁改)(?:区|范围)?[：: |【《]*" + literal + r"(?:[】》。，、\s]|$)", text))
+
+
+def apply_locks(index, docs, items):
+    """Resolve explicit ranges only. Leave ambiguous prose visible for review."""
+    for n, rule in enumerate(index["author_requirements"]):
+        if not rule["lock"]:
+            continue
+        target, text = rule.get("target", {}), lock_clause(rule["text"])
+        src = target.get("source", rule["source"] if rule["source"] in docs else "")
+        segments = list(rule["segments"])
+        ids = {cid for cid in items if re.search(r"(?<![A-Za-z0-9_-])" + re.escape(cid)
+                                               + r"(?![A-Za-z0-9_-])", text)}
+        # A comment range is more precise than a section name in its prose.
+        if not segments or not rule["location"].startswith("comment:"):
+            ranges = [(int(a), int(b or a)) for a, b in re.findall(
+                r"(?<![A-Za-z0-9])P(\d+)(?:\s*[-–—~至到]\s*P?(\d+))?", text)]
+            quotes = re.findall(r"[“「『]([^”」』]+)[”」』]", text)
+            if value(target, "quote", "text"):
+                quotes.append(value(target, "quote", "text"))
+            for doc in docs.values():
+                if src and doc["source"] != src:
+                    continue
+                for p in doc["paragraphs"]:
+                    pid, title = p["id"], p["section"]
+                    section_ref = not ranges and not ids and any(
+                        names_section(name, text, target, quotes)
+                        for name in [title, *p.get("parent_sections", [])])
+                    by_number = any(a <= int(pid[1:]) <= b for a, b in ranges)
+                    if (by_number and not quotes) or section_ref:
+                        left, right = target.get("start", 0), target.get("end", len(p["text"]))
+                        if isinstance(left, int) and isinstance(right, int) and 0 <= left <= right <= len(p["text"]):
+                            segments.append(span(p, left, right))
+                            if not src:
+                                segments[-1]["source"] = doc["source"]
+                    if not ranges or by_number:
+                        for quote in quotes:
+                            if quote == title or pid == rule["location"] or pid in rule.get("paragraph_ids", []):
+                                continue
+                            for m in re.finditer(re.escape(quote), p["text"]):
+                                segments.append(span(p, *m.span()))
+                                if not src:
+                                    segments[-1]["source"] = doc["source"]
+        matched = []
+        for cid, item in items.items():
+            if cid in ids or any(a["source"] == s.get("source", src) and overlaps(a, s)
+                                 for a in item["anchors"] for s in segments):
+                matched.append(cid)
+                item["locked"] = True
+                item["lock_evidence"].append(dict(requirement=n, source=rule["source"],
+                                                  location=rule["location"], text=text))
+        index["locked_ranges"].append(dict(requirement=n, source=src, segments=segments,
+                                           candidate_ids=sorted(matched)))
+        if not segments and not ids:
+            index["warnings"].append(f"{rule['source']} {rule['location']} 锁定说明未能自动定界，请回查")
+
+
 def assemble(index):
+    index.update(section_outline=[], design_and_boundary_cues=[], author_requirements=[],
+                 locked_ranges=[])
+    for doc in index["documents"]:
+        navigate(index, doc)
+        collect_requirements(index, doc)
+    metadata_requirements(index)
     items = {}
     collect_labels(index, items)
     warnings = index["warnings"]
@@ -568,12 +894,18 @@ def assemble(index):
     if not items:
         warnings.append("未发现明确候选编号，禁止按高亮次序创建编号")
     for item in items.values():
+        item.update(locked=False, lock_evidence=[])
         if "group" in item:
             bind_group(item, docs.values(), warnings)
         else:
             bind_single(item, docs.values(), warnings)
         if not item["anchors"]:
             warnings.append(f"{item['id']} 缺少确定的原文范围")
+        for a in item["anchors"]:
+            doc = docs[a["source"]]
+            a["colors"] = list(dict.fromkeys(h["color"] for h in hits(doc, a["paragraph_id"])
+                                              if overlaps(a, h)))
+            a["section"] = paragraph(doc, a["paragraph_id"])["section"]
         places = [(a["source"], a["paragraph_id"]) for a in item["anchors"]]
         if not places:
             places = [(lab["source"], s["paragraph_id"]) for lab in item["labels"]
@@ -582,16 +914,28 @@ def assemble(index):
             doc = docs[source]
             i = int(pid[1:]) - 1
             ps, p = doc["paragraphs"], paragraph(doc, pid)
-            window = dict(source=source, before=ps[max(0, i - 2):i], current=p,
-                          after=ps[i + 1:i + 3])
+            window = dict(source=source, section=p["section"],
+                          before=[q for q in ps[max(0, i - 2):i] if story(q) == story(p)], current=p,
+                          after=[q for q in ps[i + 1:i + 3] if story(q) == story(p)])
+            if "note_refs" in p:
+                window["notes"] = [paragraph(doc, n) for ref in p["note_refs"]
+                                   for n in ref["paragraph_ids"]]
             if p.get("table"):
                 window["row"] = same_row(doc, p)
             item["contexts"].append(window)
+        # Zero-based links share complete cue sentences across candidates.
+        sources = {s for s, pid in places}
+        item["navigation"] = {key: [n for n, entry in enumerate(index[key])
+                                    if entry["source"] in sources]
+                              for key in ("section_outline", "design_and_boundary_cues")}
+    apply_locks(index, docs, items)
     for doc in docs.values():
         for h in doc["highlights"]:
             h["candidate_ids"] = [cid for cid, item in items.items()
                                   if any(a["source"] == doc["source"] and overlaps(a, h)
                                          for a in item["anchors"])]
+            if len(h["candidate_ids"]) > 1:
+                warnings.append(f"{doc['source']} {h['paragraph_id']} 高亮涉及多个编号，须核对范围")
     def natural(cid):
         return [int(s) if s.isdigit() else s for s in re.split(r"([0-9]+)", cid)]
 

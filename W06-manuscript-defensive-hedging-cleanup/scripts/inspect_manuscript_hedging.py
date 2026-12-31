@@ -1,298 +1,220 @@
-"""Index a DW02 input tree without changing the manuscript. Python 3.9+, stdlib."""
-
-import argparse
+"""Read the input once. Offsets refer to decoded source text, including CRLF."""
 import hashlib
 import json
 import re
-from collections import defaultdict
+import sys
+from functools import lru_cache
 from pathlib import Path
 
-
-# Keep signs, precision, percentages and the inequality attached to a statistic.
-POWER = r"(?:[Ee][+−-]?\d+|[ \t]*[×x][ \t]*10(?:\^?[+−-]\d+|\^\d+|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+))"
-DEC = rf"(?:\d{{1,3}}(?:,\d{{3}})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+){POWER}?"
-VALUE = rf"(?:[+−-][ \t]*)?{DEC}(?:[ \t]*[%％‰])?"
-NUMBER = re.compile(rf"(?:(?:<=|>=|[<>≤≥≈])[ \t]*)?{VALUE}")
-RANGE = re.compile(
-    rf"(?<!\d)(?P<a>{VALUE})[ \t]*(?P<sep>±|\+/-|至|到|to|[-−–—~～〜])[ \t]*(?P<b>{VALUE})"
-    rf"|(?:[\[(（【]|(?:CI|IQR|置信区间|可信区间|四分位距|范围)[为是：:= ]*)"
-    rf"\s*(?P<low>{VALUE})\s*[,，;；]\s*(?P<high>{VALUE})(?:\s*[\])）】])?",
-    re.I,
-)
-COMPARE = re.compile(
-    r"对照|比较|相比|相较|相对|组间|两组|各组|基线|参照|差异|差值|均值差|效应量|"
-    r"高于|低于|优于|劣于|多于|少于|高出|低出|不同于|增加|减少|提高|降低|下降|上升|"
-    r"较|分别为|比.{0,40}(?:组|高|低|少|多)|与.{1,60}(?:组|一致|相似|不同|相当|相关)|"
-    r"\b(?:vs\.?|versus|compared|than|control|baseline|difference)\b", re.I)
-NEGATIVE = re.compile(
-    r"未(?:见|发现|观察到|显示|达|检出|能证实|能排除)|无(?:统计学|显著|明显|差异|效应|改善)|"
-    r"不(?:显著|存在显著|具有统计学)|阴性|无效|未改善|未显著|不支持|"
-    r"\b(?:no (?:significant |clear )?(?:difference|effect|evidence)|non[- ]?significant|not significant)\b", re.I)
-ADVICE = re.compile(
-    r"建议|推荐|提议|下一步|后续|今后|未来|有待|有必要|需(?:要)?(?:进一步|开展|验证|扩大)|"
-    r"\b(?:future|recommend|warrant|should|further)\w*\b", re.I)
-PROTECTED = re.compile(
-    r"锁定|逐字|原样|原封|保留|禁止|不得(?!不)|不可修改|只(?:改|允许)|仅(?:限修改|修改|润色)|"
-    r"勿改|不改动|翻译|忠实|摘录|引文|字数|verbatim|do not edit|locked|translate", re.I)
-
-# A shared topic suggests a possible repetition. Only the editor can decide
-# whether two qualifications actually constrain the same claim.
-TOPICS = {
-    "allocation": r"非随机|未(?:经|采用|进行|按)?随机|没有随机|不是随机|non[- ]?random|not randomized",
-    "design": r"观察性|回顾性|横断面|队列研究|observational|retrospective|cross-sectional",
-    "site": r"单(?:一|个|家)?(?:中心|机构|医院|站点)|一家医院|single[- ]cent(?:er|re)",
-    "sampling": r"(?:样本量?|例数|样本规模)(?:较?[小少]|有限|不足|偏小)|小样本|small sample",
-    "conditions": r"室温|恒温|实验条件|温度为|体外|条件下|环境下|in vitro|room temperature",
-    "follow_up": r"随访|观察期|短期|长期(?:效果|影响|疗效|结局)|follow[- ]?up",
-    "confounding": r"混杂|混淆因素|confound",
-    "bias": r"偏倚|偏差|失访|缺失|盲法|bias|attrition",
-    "causality": r"因果|因果性|causal",
-    "scope": r"外推|推广至|推广到|普适|泛化|适用范围|generaliz|extrapolat",
-    "validation": r"未(?:经|曾|予以)?(?:验证|评估|纳入|测量|考察|检验|涉及|调查|测试|覆盖|涵盖|检测)|not (?:tested|evaluated|validated)",
+ID = re.compile(r'(?i)(?:material[_ -]?id|材料(?:编号|ID))["* ]*[:：=]\s*["* ]*([\w./-]+)')
+NUM = r"(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:(?:[eE]|[×x]10\^?)[+−-]?\d+)?\s*[%％‰]?"
+VAL = rf"[+−-]?{NUM}"
+NUMBER = re.compile(rf"(?:(?:[pP]\s*)?(?:[<>=]=?|[≤≥])\s*)?(?:(?<![\d%％])[+−-])?{NUM}")
+SPAN = re.compile(rf"(?<![×x\d]){VAL}\s*(?:±|\+/-|至|到|to|[−–—~～-])\s*{VAL}|"
+                  rf"(?:[\[(（]|CI|IQR|置信区间|四分位距)\s*{VAL}\s*[,，]\s*{VAL}", re.I)
+UNIT = re.compile(rf"{VAL}\s*(?:百分点|分钟|小时|个月|人次|[名人例分岁项次天周月年秒块个间]|"
+                  r"℃|°[CF]|(?:[µμa-zA-Z]+[²³]?(?:[·/][µμa-zA-Z]+[²³]?)+|"
+                  r"[mkcnuµμM]?(?:g|m|L|l|s|mol|Hz|W|Pa|J|V)[²³]?|mmHg|lx|NTU|dB|h|days?|weeks?|years?)(?![a-zA-Z]))")
+NEG = re.compile(r"未(?:见|发现|观察到|达|检出|显著|改善|显示)|无(?:统计学|显著|明显|差异)|"
+                 r"不(?:显著|具有统计学)|阴性|无统计|no (?:\w+ ){0,3}(?:difference|effect|evidence)|"
+                 r"non[- ]?significant|not (?:statistically )?significant|did not differ", re.I)
+LIMITS = {
+    "allocation": r"非随机|未(?:经|采用|进行)?随机|non[- ]?random|not (?:assigned )?random",
+    "site": r"单[一家个]?(?:中心|站点|医院|机构)|同一(?:试验站|中心|校区|医院)|single[- ](?:cent|site)",
+    "design": r"观察性|回顾性|横断面|observational|retrospective|cross-sectional",
+    "sample": r"小样本|样本量?(?:偏小|较小|有限|不足)|small sample",
+    "time": r"随访|观察期|follow[- ]?up",
+    "untested": r"未(?:曾|经)?(?:测|评估|验证|覆盖|涵盖|纳入|考察|调查|检测|记录)|not (?:assess|measur|test)",
+    "power": r"功效|把握度|检验效能|underpowered|power(?:ed)?\b",
+    "causal": r"因果|causal|causation",
+    "equivalence": r"等效|equivalence",
+    "scope": r"外推|推广至|extrapolat|generali[zs]",
+    "bias": r"混杂|偏倚|失访|confound|bias",
 }
-TOPICS = {name: re.compile(pattern, re.I) for name, pattern in TOPICS.items()}
-LIMIT = re.compile(
-    r"局限|限制|受限|限于|限定|仅|只(?:在|适用|纳入|包括|能说明)|条件下|范围内|"
-    r"适用于|入组|排除标准|相关性|关联|不能|无法|不足以|不代表|"
-    r"尚不|尚无|并未证实|未能排除|不确定性|仍不(?:清楚|明确)|"
-    r"\b(?:limited|only|under|cannot|limitations?|restricted|association|in vitro)\b", re.I)
-
-SOFT = r"(?:可能|或许|也许|大概|似乎|推测|恐怕|或可|某种程度上|在一定程度上|一定程度上|初步|谨慎地)"
-PATTERNS = {
-    "stacked_hedges": rf"{SOFT}(?:[、，,或 \t]*{SOFT})+|"
-                      r"\b(?:may|might|could|possibly|perhaps|potentially|tentatively)\s+(?:also\s+)?(?:possibly|perhaps|potentially|tentatively|suggest that .{0,25}may)\b",
-    "ritual_caution": r"(?:我们)?(?:必须|不得不|仍?需(?:要)?|有必要)(?:极其|特别|非常|格外|十分|再三|郑重|再次)?"
-                      r"(?:谨慎|慎重|坦诚|客观)?地?(?:指出|强调|承认|说明|注意|提醒|声明)(?:的是)?|"
-                      r"值得(?:特别|再次)?(?:注意|强调)的是|不能不说|[务必应需]?谨慎(?:地)?(?:解读|看待|对待|解释)|"
-                      r"it (?:must|should) be (?:stressed|noted)|with (?:great|extreme) caution",
-    "inflated_denial": r"(?:并非|并不|并不能|不能|不应|不敢|无意|无法|绝非|不意味着|不足以|没有声称)"
-                       r"[^，。；\n]{0,55}(?:一切|任何|所有|普遍|普适|完全|绝对|必然|始终|永久|彻底|唯一|毫无|百分之百|100%)|"
-                       r"(?:所有|任何|一切|完全|普遍|绝对)[^。；\n]{0,38}(?:并非|并不|并不能|无法断言|尚不可)|"
-                       r"(?:does not|cannot)[^.!?\n]{0,55}\b(?:all|every|always|universal|completely)\b",
-    "speculative_doubt": r"(?:不能|无法|难以|尚难|不宜|不应|未能|不可|不可能)(?:完全|彻底|充分)?排除|"
-                         r"(?:也许|或许|可能)(?:来自|源于|归因于|是由|受到)|"
-                         r"(?:或许|可能|也许|难免)(?:还|受到|受|存在|有|与)[^。；\n]{0,48}(?:干扰|影响|偏差|有关|所致)|"
-                         r"(?:各种|诸多|种种|潜在的?|未知的?|不可控的?)(?:不可控的?|其他|干扰|不确定|外部)?因素|cannot rule out",
-    "empty_retreat": r"(?:尚|还|仍)?(?:有待|需要?|须)(?:在未来|今后|后续)?(?:开展|进行)?(?:进一步|更为|更多|更加)?"
-                     r"(?:深入|全面|系统|广泛)?(?:的)?(?:研究|探讨|探索|验证|证实)|"
-                     r"仅供参考|不宜过度解读|为时尚早|过于乐观|结论仍需商榷|further research is needed",
+LIMITS = {k: re.compile(v, re.I) for k, v in LIMITS.items()}
+SOFT = r"(?:可能|或许|大概|似乎|也许|在一定程度上|初步|谨慎地)"
+FLAGS = {
+    "stacked_hedges": rf"{SOFT}[，、 ]*{SOFT}|(?:may|might|could) (?:possibly|perhaps|potentially)",
+    "inflated_denial": r"(?:并非|并不|不能|并未|无法|绝非|不意味|不敢|不代表|不声称|不等于|does not|cannot|do not)"
+                       r"[^。；，.!?\n]{0,48}(?:任何|一切|所有|全部|普适|必然|彻底|完全解决|\b(?:all|every|always|universal)\b)",
+    "speculative_doubt": r"(?:不能|无法|尚难|未能)(?:完全|彻底)?排除|(?:可能|也许|或许)[^。；\n]{0,36}"
+                         r"(?:干扰|影响|所致|造成|源于|导致)|cannot (?:exclude|rule out)|may be due to",
+    "ritual_caution": r"不得不(?:再次)?承认|仅供参考|不足挂齿|谨慎(?:解读|解释)|(?:必须|仍需).{0,10}(?:承认|指出|强调)|"
+                      r"有待进一步(?:深入)?研究|it should be noted|with (?:great|extreme) caution",
 }
-PATTERNS = {name: re.compile(pattern, re.I) for name, pattern in PATTERNS.items()}
+FLAGS = {k: re.compile(v, re.I) for k, v in FLAGS.items()}
 
 
-def sentences(text):
-    """P counts nonempty blocks, S counts sentences including individual list lines."""
-    for p, block in enumerate(re.split(r"(?:\r?\n[ \t]*){2,}", text.strip()), 1):
-        lines = re.split(r"(?<=[。！？!?])|(?<=\.)[ \t]+(?=[A-Z])|\r?\n", block)
-        for s, sentence in enumerate(filter(None, map(str.strip, lines)), 1):
-            yield f"P{p}.S{s}", sentence
+def blocks(text):
+    line = r"^[ \t]*\S[^\r\n]*"
+    if re.search(r"\n[ \t]*\r?\n", text):
+        line += r"(?:\r?\n(?=[ \t]*\S)[^\r\n]+)*"
+    for i, m in enumerate(re.finditer(line, text, re.M), 1):
+        yield f"P{i}", m
 
 
-def quantities(text):
-    values = []
-    text = ID_LABEL.sub("", text)
-    previous = 0
-    for match in NUMBER.finditer(text):
-        value = match.group()
-        # A hyphen between two positive endpoints is a delimiter, not a sign.
-        if value[0] in "-−" and previous and not text[previous:match.start()].strip():
-            value = value[1:].lstrip()
-        values.append(value)
-        previous = match.end()
-    return values
+def sentences(line):
+    return filter(None, map(str.strip, re.split(r"(?<=[。！？!?])|(?<=\.)\s+(?=[A-Z])|\r?\n", line)))
 
 
-def intervals(text):
-    text = ID_LABEL.sub("", text)
-    for m in RANGE.finditer(text):
-        if m["a"]:
-            if m["a"] == "10" and re.search(r"[×x]\s*$", text[:m.start()]):
-                continue
-            yield m.group(), (m["a"], "±" if m["sep"] in ("±", "+/-") else "range", m["b"])
-        else:
-            yield m.group(), (m["low"], "range", m["high"])
+@lru_cache(512)
+def facts(line):
+    line = ID.sub("", line)
+    row = {"numbers": [n.strip() for n in NUMBER.findall(line)],
+           "intervals": [x.strip() for x in SPAN.findall(line)], "units": [u.strip() for u in UNIT.findall(line)],
+           "boundaries": [k for k, v in LIMITS.items() if v.search(line)]}
+    if re.search("对照|相比|组间|高于|低于|比.{0,16}组|较[高低]|versus|compared|than", line, re.I):
+        row["comparison"] = True
+    if NEG.search(line):
+        row["negative"] = True
+    if re.search("建议|后续|未来|recommend|should", line, re.I):
+        row["advice"] = True
+    return {k: v for k, v in row.items() if v}
 
 
-def boundary_topics(text):
-    return [key for key, rule in TOPICS.items() if rule.search(text)]
+def locked(cues, keys):
+    fixed = set()
+    for line in cues:
+        s = re.sub(r"\s+", "", line.lower())
+        s = s.translate(str.maketrans("一二三四五六七八九", "123456789"))
+        nums = re.findall(r"(?:第?([\d、,，]+)段|(?:paragraph|p)(\d+))", s)
+        refs = {"P" + n for pair in nums for v in pair for n in re.findall(r"\d+", v)}
+        if re.search("首段|第1段|firstparagraph", s):
+            refs.add("P1")
+        if re.search("末段|最后1段|lastparagraph", s):
+            refs.add(f"P{len(keys)}")
+        if re.search("(?:只|仅)(?:可|允许|限)?(?:改|修改|润色)|onlyedit", s):
+            if refs and not re.search("至|到|[-–]|句", s):
+                fixed.update(keys - refs)
+            continue
+        fixed.update(refs & keys)
+        for pattern, tag in [("标题|题名|title", "title"), ("末句|最后1句|lastsentence", "last"),
+                             ("首句|firstsentence", "first")]:
+            if re.search(pattern, s):
+                fixed.add(tag)
+    return sorted(fixed)
 
 
-def candidates(text):
-    for kind, rule in PATTERNS.items():
-        hits = [match.group() for match in rule.finditer(text)]
-        if hits:
-            yield kind, hits
-
-
-def relative(name):
-    name = str(name).replace("\\", "/")
-    for prefix in ("/input/", "./"):
-        if name.startswith(prefix):
-            name = name[len(prefix):]
-    return name
-
-
-def declarations(case):
-    rows = case.get("materials", [])
-    if isinstance(rows, dict):
-        rows = [dict(v, material_id=v.get("material_id", v.get("id", k)))
-                if isinstance(v, dict) else {"path": v, "material_id": k}
-                for k, v in rows.items()]
-    for row in rows if isinstance(rows, list) else []:
-        if isinstance(row, str):
-            yield row, ""
-        elif isinstance(row, dict):
-            path = next((row[k] for k in ("path", "relative_path", "file", "filename", "file_path")
-                         if row.get(k)), "")
-            ident = row.get("material_id", row.get("id"))
-            if path:
-                yield str(path), str(ident).strip() if ident is not None else ""
-
-
-# Explicit labels only. Reference numbers and numbered paragraphs are not IDs.
-ID_LABEL = re.compile(
-    r'(?im)(?:^[ \t#>*\-"\u0060]*|[（(【\[][ \t]*)(?:(?:material[_ -]?id|材料(?:编号|ID))["* \t]*[:：=]|材料[ \t]+(?=[A-Za-z]+\d))'
-    r'[ \t*"\u0060]*([^\s,，。、；;:：\]】"*\u0060()（）]+)')
-
-
-def read_inputs(root, case_name="case.json"):
+def inventory(root):
     files, hashes, issues = {}, {}, []
     for path in sorted(root.rglob("*")):
         name = path.relative_to(root).as_posix()
         if path.is_symlink():
-            issues.append(f"Skipped symlink: {name}")
+            issues.append("link: " + name)
         elif path.is_file():
             try:
                 raw = path.read_bytes()
-                files[name] = raw.decode("utf-8-sig")
                 hashes[name] = hashlib.sha256(raw).hexdigest()
-            except (OSError, UnicodeError) as exc:
-                issues.append(f"{name}: {exc}")
+                files[name] = raw.decode("utf-8-sig")
+                if not files[name].strip():
+                    issues.append("empty: " + name)
+            except (OSError, UnicodeError) as e:
+                issues.append(f"{name}: {e}")
     try:
-        case = json.loads(files[case_name])
+        case = json.loads(files["case.json"])
         if not isinstance(case, dict):
-            raise ValueError("Expected case object")
-        if not str(case.get("case_id") or "").strip():
-            issues.append("Missing input case_id")
-    except (KeyError, ValueError) as exc:
-        issues.append(f"{case_name}: {exc}")
+            raise ValueError("expected object")
+    except (KeyError, ValueError) as e:
+        issues.append(f"case.json: {e}")
         case = {}
-    declared = {}
-    for name, ident in declarations(case):
-        key = relative(name)
+    if case.get("case_id") is None or not str(case["case_id"]).strip():
+        issues.append("missing case_id")
+    rows = case.get("materials")
+    if isinstance(rows, dict):
+        rows = [{"id": k, **v} if isinstance(v, dict) else dict(path=v, id=k)
+                for k, v in rows.items()]
+    if not isinstance(rows, list) or not rows:
+        issues.append("check materials")
+        rows = []
+    materials = {}
+    for row in rows:
+        if isinstance(row, str):
+            row = dict(path=row)
+        if not isinstance(row, dict):
+            issues.append("invalid material")
+            continue
+        path = next((row[k] for k in ("path", "file", "relative_path", "file_path", "filename") if row.get(k)), "")
+        key = str(path).replace("\\", "/").removeprefix("/input/").removeprefix("./")
         if key not in files and "materials/" + key in files:
             key = "materials/" + key
-        declared.setdefault(key, []).append((name, ident))
         if key not in files:
-            issues.append(f"Missing material: {name}")
-    materials = []
-    for path, body in files.items():
-        if path == case_name or (path not in declared and "/" not in path
-                                 and path.lower() in ("task.md", "output-contract.md", "resources.yaml")):
+            issues.append(f"missing: {path}")
+        materials[key] = (str(path), row.get("material_id") or row.get("id"), row.get("role", ""))
+    for path in files:
+        if path not in ("case.json", "task.md", "output-contract.md", "resources.yaml"):
+            materials.setdefault(path, (path, None, ""))
+    sources, paragraphs, anchors, flags = [], {}, {}, []
+    rules = [str(case.get("task", "")), files.get("task.md", "")]
+    rules += [f"{k}={v}" for k, v in case.items() if k not in ("task", "materials", "case_id", "question_id")]
+    for path, (label, ident, role) in materials.items():
+        body = files.get(path, "")
+        tag = f"{role} {Path(path).stem}".lower()
+        draft = bool(re.search("original|manuscript|draft|原稿|原文", tag))
+        lines = body.splitlines()
+        headers = "\n".join(dict.fromkeys(lines))
+        ids = ([str(ident)] if ident else []) + ID.findall(headers)
+        sources.append(dict(path=path, ids=list(dict.fromkeys(ids)) or [label], draft=draft))
+        if not draft:
+            rules.extend(re.findall(r"(?im)^.*(?:锁定|逐字|原样|(?:只|仅)(?:改|修改|润色)|编辑要求|字数|中文|英文|verbatim|locked|do not edit|words?).*$", headers))
+        if not body.strip() or re.search("instruction|request|要求|task", tag):
             continue
-        stem = Path(path).stem.lower()
-        if re.search(r"original|manuscript|draft|原稿|原文", stem):
-            role = "original"
-        elif re.search(r"evidence|record|data|证据|记录", stem):
-            role = "evidence"
-        elif re.search(r"instruction|edit|request|task|要求|指令", stem):
-            role = "instructions"
-        else:
-            role = "other"
-        rows = declared.get(path, [])
-        explicit = [ident for _, ident in rows if ident]
-        ids = list(dict.fromkeys(explicit + ID_LABEL.findall(body))) or [rows[0][0] if rows else path]
-        materials.append(dict(path=path, role=role, material_id=ids[0], ids=ids))
-    return dict(case_id=case.get("case_id"), task=case.get("task", ""), files=files, sha256=hashes,
-                materials=materials, issues=issues)
-
-
-def lock_candidates(data):
-    """Only locate simple positional instructions. Complex scope needs reading."""
-    roles = {m["path"]: m["role"] for m in data["materials"]}
-    cues = []
-    for path, text in data["files"].items():
-        if roles.get(path, "instructions") != "instructions":
+        if not draft:
+            anchors[path] = {f"L{i}": a for i, s in enumerate(lines, 1) if (a := facts(s))}
             continue
-        if path == "case.json" and isinstance(data["task"], str):
-            text += "\n" + data["task"]
-        for clause in re.split(r"[。，；,;\r\n]", text):
-            if re.search(r"锁定|逐字|原样|保留|不变|原封|勿改|不(?:得|可)改|禁止改", clause):
-                cues.append(clause)
-    for path, role in roles.items():
-        if role != "original":
-            continue
-        rows = list(sentences(data["files"][path]))
-        if not rows:
-            continue
-        for label, pattern, index in (("标题", "标题|题名", 0), ("末句", "末句|最后一句|结尾句", -1)):
-            if any(re.search(pattern, cue) for cue in cues):
-                pos, sentence = rows[index]
-                yield dict(loc=f"{path}#{pos}", text=sentence, check=label)
+        anchors[path], paragraphs[path], seen = {}, {}, {}
+        for p, m in blocks(body):
+            paragraphs[path][p] = m.span()
+            for j, s in enumerate(sentences(m[0]), 1):
+                loc = f"{p}.S{j}"
+                a = facts(s)
+                if a:
+                    anchors[path][loc] = a
+                kinds = [k for k, v in FLAGS.items() if v.search(s)]
+                for topic in a.get("boundaries", []):
+                    if topic in ("site", "time", "design") and not re.search("仅|限|单|仅有|only|limit|single", s, re.I):
+                        continue
+                    first = seen.setdefault(topic, loc)
+                    if first.split(".")[0] != p:
+                        kinds.append("repeated_boundary@" + first)
+                if kinds:
+                    flags.append(dict(path=path, loc=loc, kinds=list(dict.fromkeys(kinds))))
+    clauses = re.split(r"[。；;\r\n]", "\n".join(rules))
+    edit = {k: list(dict.fromkeys(s.strip() for s in clauses if re.search(pattern, s, re.I)))
+            for k, pattern in {
+                "scope": "改|润色|授权|编辑|保留|译|edit|revise|translate|scope",
+                "locks": "锁定|逐字|原样|勿改|only edit|保留(?:标题|末句|首句)|不变|不[得可]改|(?:只|仅)(?:可|允许|限)?(?:改|修改|润色)|原封|verbatim|lock|unchanged|do not",
+                "language": "中文|英文|汉语|英语|语言|language|中译|英译|Chinese|English",
+                "length": r"字数|word_limit|length|\d\s*(?:个?字|词|words?|characters?)",
+            }.items()}
+    edit["protected"] = {path: locked(edit["locks"], set(ps)) for path, ps in paragraphs.items()}
+    if not paragraphs and not any(x["draft"] for x in sources):
+        issues.append("no readable draft identified")
+    return dict(case_id=case.get("case_id"), materials=sources, sha256=hashes, issues=issues,
+                editing=edit, files=files, paragraphs=paragraphs, fact_and_boundary_anchors=anchors,
+                defensive_candidates=flags, note="候选仅作导航，必须回读原句与证据再决定。")
 
 
-def inspect(data):
-    anchors = {key: [] for key in ("numbers", "intervals", "comparisons", "boundaries",
-                                   "negative_results", "recommendations", "protected")}
-    flags, topics = [], defaultdict(list)
-    roles = {m["path"]: m["role"] for m in data["materials"]}
-    for path, body in data["files"].items():
-        role = roles.get(path, "instructions")
-        for pos, sentence in sentences(body):
-            loc = f"{path}#{pos}"
-            row = dict(loc=loc, text=sentence)
-            if PROTECTED.search(sentence):
-                anchors["protected"].append(row)
-            if role == "instructions":
-                continue
-            values = quantities(sentence)
-            if values:
-                anchors["numbers"].append(dict(row, values=values))
-            spans = [span for span, _ in intervals(sentence)]
-            if spans:
-                anchors["intervals"].append(dict(row, values=spans))
-            for key, rule in (("comparisons", COMPARE), ("negative_results", NEGATIVE),
-                              ("recommendations", ADVICE)):
-                if rule.search(sentence):
-                    anchors[key].append(row)
-            tags = boundary_topics(sentence)
-            if tags or LIMIT.search(sentence):
-                anchors["boundaries"].append(dict(row, topics=tags))
-                if role == "original":
-                    for tag in tags or [re.sub(r"\W+", "", sentence)]:
-                        topics[path, tag].append(row)
-            if role == "original":
-                for kind, hits in candidates(sentence):
-                    flags.append(dict(row, kind=kind, hits=hits))
-    for (_, tag), rows in topics.items():
-        if len(rows) > 1:
-            flags.append(dict(kind="repeated_boundary", topic=tag, occurrences=rows))
-    anchors["protected"].extend(lock_candidates(data))
-    data.update(anchors=anchors, candidates=flags)
-    return data
-
-
-def write_report(directory, name, data):
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / name
-    if target.is_symlink() or (target.exists() and target.stat().st_nlink > 1):
-        raise OSError(f"Refusing to write through a link: {target}")
-    target.write_bytes((json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace"))
+def paths(*required):
+    args = sys.argv[1:]
+    pairs = dict(zip(args[::2], args[1::2]))
+    if len(pairs) * 2 != len(args) or not all(pairs.get(k) for k in required):
+        sys.exit("Required paths: " + " ".join(required))
+    return {k: Path(v) for k, v in pairs.items()}
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True, help="Work directory")
-    args = parser.parse_args()
-    root, work = args.input.resolve(), args.out.resolve()
-    if work == root or root in work.parents:
-        parser.error("Use a work directory outside the input tree.")
-    data = inspect(read_inputs(root))
-    write_report(work, "hedging_inventory.json", data)
-    print(json.dumps(dict(case_id=data["case_id"], files=len(data["files"]),
-                          anchors={k: len(v) for k, v in data["anchors"].items()},
-                          candidates=len(data["candidates"]), issues=data["issues"])))
+    args = paths("--input", "--out")
+    root, work = args["--input"].resolve(), args["--out"].resolve()
+    if any(x == root or x.name == "output" for x in (work, *work.parents)):
+        sys.exit("Use a separate work directory")
+    data = inventory(root)
+    work.mkdir(parents=True, exist_ok=True)
+    target = work / "hedging_inventory.json"
+    if target.is_symlink() or target.exists() and target.stat().st_nlink > 1:
+        sys.exit("Linked inventory")
+    target.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    print(json.dumps(dict(case_id=data["case_id"], materials=len(data["materials"]),
+                          candidates=len(data["defensive_candidates"]), issues=data["issues"]), ensure_ascii=False))
 
 
 if __name__ == "__main__":

@@ -1,194 +1,158 @@
-"""Read a DW02 delivery. Write diagnostics exclusively to the work directory."""
-
-import argparse
-import hashlib
+"""Read the frozen inventory and both DW02 deliverables. Report only on stdout."""
 import json
 import re
 import sys
 import unicodedata
-from collections import Counter
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from inspect_manuscript_hedging import (ADVICE, LIMIT, NEGATIVE, boundary_topics,
-                                       candidates, intervals, lock_candidates, quantities,
-                                       read_inputs, sentences, write_report)
-
+from inspect_manuscript_hedging import FLAGS, VAL, blocks, facts, inventory, paths, sentences
 
 CODES = ("success", "partial", "unable_to_determine", "refused", "failed")
-REQUIRED = ("case_id", "result", "evidence", "changes", "status", "uncertainties")
-OMISSION = re.compile(
-    r"(?:其余|剩余|其他|其它|后续|下文|余下)(?:的)?(?:段落|部分|正文|内容|文本|章节|各段|段)?"
-    r"(?:均|全部)?(?:同(?:上|原文|原稿)|与原[文稿](?:相同|一致)|照旧|略去|省略|从略|不作修改|"
-    r"保持(?:原样|原文|不变)|沿用原文)|(?:全文|正文|其余段落|其余部分|此处|下文)(?:略[。！\s]*$|从略|见附件|省略|不变)|"
-    r"(?:rest|remainder) (?:of .+? )?(?:unchanged|omitted)", re.I)
+KEYS = ("case_id", "result", "evidence", "changes", "status", "uncertainties")
 STUB = re.compile(
-    r"[ \t\r\n\[\]（）()【】<>{}*#…。.：:~-]*(?:(?:完整|修订后?的?|最终|修改后?的?)*"
-    r"(?:正文|稿件|全文|修订稿)|同(?:上|原文)|略|省略|见(?:上文|附件)|待(?:补充|填写|完善|修订)|占位(?:符)?|"
-    r"TODO|TBD|placeholder|insert .+ here)?[ \t\r\n\[\]（）()【】<>{}*#…。.：:~-]*", re.I)
+    r"…|\.{3,}|(?:其余|其他|剩余|后续|下文|此处|余下)(?:段落|部分|内容|正文|段)?(?:均|全部)?"
+    r"(?:同原[稿文]|与原[稿文](?:相同|一致)|保持不变|照旧|省略|从略|略|同上)|"
+    r"(?im:^[#\s>*【(\[（<\-]*(?:(?:完整|最终|修订后?|修改后?)*(?:正文|稿件|全文|修订稿)|略|同原文|见附件|"
+    r"占位符?|同上|省略|待(?:补充|填写|完善)|TODO|TBD|placeholder|insert .+ here)[。>*】)\]）\s.]*$)|"
+    r"(?im:^[#\s>*【\[]*(?:主要)?(?:修改说明|改动说明|改动清单|修改清单|修订说明|主要改动|"
+    r"主要修改|改动记录|修改记录|修订记录|修订清单|改动列表|编者按|changes|change log|editor's note)[ *】\]]*(?:[:：]|$))|"
+    r"(?i:\b(?:TODO|TBD|placeholder)\b|rest of (?:the )?(?:text|manuscript) (?:unchanged|omitted))")
 
 
-def blank(value):
-    return not isinstance(value, str) or not value.strip()
+def invalid(s):
+    raise ValueError(s)
 
 
-def invalid_constant(value):
-    raise ValueError(f"Illegal JSON constant {value}")
+def blank(s):
+    return not isinstance(s, str) or not s.strip()
 
 
-def load_result(path, errors):
+def contract(output):
     try:
-        raw = path.read_bytes()
-        obj = json.loads(raw.decode("utf-8-sig"), parse_constant=invalid_constant)
-    except (OSError, ValueError, RecursionError) as exc:
-        errors.append(dict(code="invalid_json", detail=str(exc)))
-        return {}, None
+        obj = json.loads((output / "result.json").read_bytes().decode("utf-8-sig"), parse_constant=invalid)
+    except (OSError, ValueError, RecursionError):
+        return {}, ["invalid_json"]
     if not isinstance(obj, dict):
-        obj = {}
-    missing = [k for k in REQUIRED if k not in obj]
-    for k, required in (("result", ("text",)), ("status", ("code", "reason"))):
-        block = obj.get(k)
-        if k in obj:
-            missing.extend(f"{k}.{sub}" for sub in required
-                           if not isinstance(block, dict) or sub not in block)
-    if missing:
-        errors.append(dict(code="missing_keys", keys=missing))
-    if "case_id" in obj and (obj["case_id"] is None or not str(obj["case_id"]).strip()):
-        errors.append(dict(code="missing_case_id"))
-    result = obj.get("result")
-    if isinstance(result, dict) and "text" in result:
-        text = result["text"]
-        if blank(text) or STUB.fullmatch(text) or OMISSION.search(text):
-            errors.append(dict(code="empty_or_placeholder_text"))
+        return {}, ["expected_json_object"]
+    errors = ["missing:" + key for key in KEYS if key not in obj]
+    if "case_id" in obj and blank(obj["case_id"]) and type(obj["case_id"]) is not int:
+        errors.append("missing_case_id")
     status = obj.get("status")
-    if isinstance(status, dict) and "code" in status and status["code"] not in CODES:
-        errors.append(dict(code="invalid_status", allowed=list(CODES)))
-    return obj, hashlib.sha256(raw).hexdigest()
-
-
-def check_metadata(obj, data, warnings):
-    if data["case_id"] is not None and obj["case_id"] != data["case_id"]:
-        warnings.append(dict(code="case_mismatch", expected=data["case_id"]))
-    status = obj["status"]
-    if status["code"] != "success" and blank(status["reason"]):
-        warnings.append(dict(code="missing_reason", detail="非成功状态须说明实际原因。"))
-    for key in ("changes", "uncertainties", "evidence"):
-        if not isinstance(obj[key], list):
-            warnings.append(dict(code="expected_array", key=key))
-    known = {key for m in data["materials"] for key in m["ids"]}
-    evidence = obj["evidence"]
-    if not evidence:
-        warnings.append(dict(code="empty_evidence"))
-    if isinstance(evidence, list):
-        for i, row in enumerate(evidence):
-            if not isinstance(row, dict) or blank(row.get("supports")):
-                warnings.append(dict(code="missing_support", index=i))
-            ident = row.get("material_id") if isinstance(row, dict) else None
-            if not isinstance(ident, str) or ident not in known:
-                warnings.append(dict(code="unknown_material_id", index=i, known=sorted(known)))
+    if not isinstance(status, dict) or status.get("code") not in CODES:
+        errors.append("invalid_status")
+    elif status["code"] != "success" and blank(status.get("reason")):
+        errors.append("missing_reason")
+    result = obj.get("result")
+    text = result.get("text") if isinstance(result, dict) else None
+    if blank(text) or STUB.search(text):
+        errors.append("empty_placeholder_or_notes")
+    else:
+        try:
+            if (output / "revised_manuscript.md").read_bytes() != text.encode("utf-8"):
+                errors.append("mirror_mismatch")
+        except (OSError, UnicodeError):
+            errors.append("mirror_unavailable")
+    return obj, errors
 
 
 def normal(value):
-    value = unicodedata.normalize("NFKC", value).replace("−", "-")
-    return "".join(value.split()).replace("<=", "≤").replace(">=", "≥")
+    v = "".join(unicodedata.normalize("NFKC", value).split()).replace("−", "-")
+    return v.replace("<=", "≤").replace(">=", "≥").replace("p", "P").lstrip("=")
 
 
-def span_key(parts):
-    return tuple(map(normal, parts))
+def interval(value):
+    m = re.search(rf"({VAL})\s*(±|\+/-|至|到|to|[,，−–—~～-])\s*({VAL})", value, re.I)
+    if m:
+        return (normal(m[1]), "±" if m[2] in ("±", "+/-") else ":", normal(m[3]))
+    return normal(value)
 
 
-def check_content(data, text, warnings):
-    # Compare unique values, not repetition counts. One sound boundary may
-    # replace several identical ones, and intervals must still occur as pairs.
-    found = set(map(normal, quantities(text)))
-    spans = {span_key(parts) for _, parts in intervals(text)}
-    lost, lost_spans = {}, {}
-    had_limit = had_negative = had_advice = False
-    supported_topics = set()
-    for lock in lock_candidates(data):
-        if lock["text"] not in text:
-            warnings.append(dict(code="review_lock", **lock))
-    for m in data["materials"]:
-        if m["role"] == "instructions":
-            continue
-        path = m["path"]
-        source = data["files"][path]
-        if m["role"] == "original" and normal(source) == normal(text):
-            warnings.append(dict(code="unchanged", path=path,
-                                 detail="如原稿准确或受锁定，核实后可原样保留。"))
-        for pos, sentence in sentences(source):
-            loc = f"{path}#{pos}"
-            for value in quantities(sentence):
-                if normal(value) not in found:
-                    lost.setdefault(normal(value), []).append(loc)
-            for value, parts in intervals(sentence):
-                if span_key(parts) not in spans:
-                    lost_spans.setdefault(value, []).append(loc)
-            tags = boundary_topics(sentence)
-            if m["role"] == "evidence":
-                supported_topics.update(tags)
-            had_limit |= bool(tags or LIMIT.search(sentence))
-            had_negative |= bool(NEGATIVE.search(sentence))
-            had_advice |= m["role"] == "original" and bool(ADVICE.search(sentence))
-    if lost:
-        warnings.append(dict(code="missing_numbers", values=lost))
-    if lost_spans:
-        warnings.append(dict(code="missing_intervals", values=lost_spans))
-    kept_topics = set(boundary_topics(text))
-    if had_limit and not (kept_topics or LIMIT.search(text)):
-        warnings.append(dict(code="boundaries_lost", detail="复核设计、适用条件与推断范围。"))
-    elif supported_topics - kept_topics:
-        warnings.append(dict(code="review_boundaries", topics=sorted(supported_topics - kept_topics)))
-    if had_negative and not NEGATIVE.search(text):
-        warnings.append(dict(code="review_negative", detail="核对阴性结果及统计含义。"))
-    if had_advice and not ADVICE.search(text):
-        warnings.append(dict(code="review_advice", detail="核对具体后续建议，空泛展望可删。"))
-
-    findings = []
-    repeated = Counter()
-    for pos, sentence in sentences(text):
-        if LIMIT.search(sentence) or boundary_topics(sentence):
-            repeated[sentence] += 1
-        for kind, hits in candidates(sentence):
-            findings.append(dict(loc=pos, kind=kind, hits=hits))
-    duplicates = [s for s, count in repeated.items() if count > 1]
-    if findings or duplicates:
-        warnings.append(dict(code="residual_hedging", hits=findings, repeated=duplicates,
-                             detail="逐句判断有无依据及是否可编辑，勿按词删除。"))
+def locked(data, path):
+    source = data["files"][path]
+    spans = data["paragraphs"][path]
+    for key in data["editing"]["protected"][path]:
+        if key in spans:
+            yield key, source[slice(*spans[key])]
+        elif key == "title":
+            yield key, source.strip().splitlines()[0]
+        else:
+            yield key, list(sentences(source))[0 if key == "first" else -1]
 
 
-def verify(output, case):
-    errors, warnings = [], []
-    obj, digest = load_result(output / "result.json", errors)
-    if not errors:
-        data = read_inputs(case.parent, case.name)
-        if data["issues"]:
-            warnings.append(dict(code="input_issues", details=data["issues"]))
-        check_metadata(obj, data, warnings)
-        text = obj["result"]["text"]
-        check_content(data, text, warnings)
-        try:
-            mirror = (output / "revised_manuscript.md").read_text(encoding="utf-8-sig")
-            if text.replace("\r\n", "\n").rstrip("\n") != mirror.rstrip("\n"):
-                warnings.append(dict(code="mirror_mismatch"))
-        except (OSError, UnicodeError) as exc:
-            warnings.append(dict(code="mirror_unavailable", detail=str(exc)))
-    return dict(ok=not errors, result_sha256=digest, errors=errors, warnings=warnings)
+def review(obj, data):
+    warnings = []
+
+    def warn(code, items):
+        if items:
+            warnings.append({"code": code, "items": list(dict.fromkeys(items))[:4]})
+
+    if data["case_id"] and obj["case_id"] != data["case_id"]:
+        warn("case_mismatch", [str(data["case_id"])])
+    known = {i for m in data["materials"] if data["files"].get(m["path"], "").strip() for i in m["ids"]}
+    rows = obj["evidence"]
+    if isinstance(rows, list):
+        ids = [str(row.get("material_id", "")) if isinstance(row, dict) else "" for row in rows]
+        warn("unknown_material_id", [x for x in ids if x not in known])
+
+    text = obj["result"]["text"]
+    draft = data["paragraphs"]
+    protect = [pair for path in draft for pair in locked(data, path)]
+    parts = {p: m[0] for p, m in blocks(text)}
+    warn("review_lock", [k for k, s in protect if
+                         (parts.get(k) != s if k.startswith("P") else s not in text)])
+    revised = [facts(s) for part in parts.values() for s in sentences(part)]
+    anchors = data["fact_and_boundary_anchors"]
+    source = [row for path in draft for row in anchors[path].values()]
+
+    def values(rows, key):
+        return [v for row in rows for v in row.get(key, [])]
+
+    # Background tables need not be imported into a discussion.
+    numbers = set(map(normal, values(revised, "numbers")))
+    missing = [n for n in values(source, "numbers") if normal(n) not in numbers]
+    if missing:
+        warn("missing_numbers", missing)
+    else:
+        spans = set(map(interval, values(revised, "intervals")))
+        warn("missing_intervals", [v for v in values(source, "intervals") if interval(v) not in spans])
+        units = set(map(normal, values(revised, "units")))
+        warn("missing_units", [v for v in values(source, "units")
+                               if normal(v) not in units and v[-1] not in "名人例个块项次间"])
+
+    limits = set(values(source, "boundaries"))
+    record = [row for path in anchors if path not in draft for row in anchors[path].values()]
+    if record:
+        limits &= set(values(record, "boundaries"))
+    warn("review_boundaries", sorted(limits - set(values(revised, "boundaries"))))
+    if any(r.get("negative") for r in source) and not any(r.get("negative") for r in revised):
+        warn("review_negative", ["核对阴性结果"])
+    hits = []
+    for p, part in parts.items():
+        for key, phrase in protect:
+            if key == p or not key.startswith("P"):
+                part = part.replace(phrase, "")
+        for s in sentences(part):
+            if FLAGS["stacked_hedges"].search(s) or (
+                    FLAGS["inflated_denial"].search(s)
+                    and not re.search("外推|排除|混杂|偏倚|extrapolat|confound", s, re.I)):
+                hits.append(f"{p} {s[:36]}")
+    warn("residual_hedging", hits)
+    return warnings
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, required=True, help="Read-only delivery directory")
-    parser.add_argument("--case", type=Path, required=True)
-    parser.add_argument("--work", type=Path, required=True)
-    args = parser.parse_args()
-    output, case, work = args.out.resolve(), args.case.resolve(), args.work.resolve()
-    if any(work == root or root in work.parents for root in (output, case.parent)):
-        parser.error("Use a separate work directory outside input and output.")
-    report = verify(output, case)
-    write_report(work, "delivery_check.json", report)
-    print(json.dumps({key: [x["code"] for x in report[key]] for key in ("errors", "warnings")}))
-    return int(not report["ok"])
+    args = paths("--out")
+    obj, errors = contract(args["--out"])
+    warnings = []
+    if not errors:
+        try:
+            data = json.loads((args.get("--work", Path("/app/work")) / "hedging_inventory.json").read_bytes())
+        except (OSError, ValueError):
+            data = inventory(args.get("--case", Path("/input/case.json")).parent)
+        warnings = review(obj, data)
+    print(json.dumps(dict(errors=errors, warnings=warnings), ensure_ascii=False))
+    return int(bool(errors))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 name: trim-manuscript-hedging
-version: "1.0.0"
+version: "2.0.0"
 contract: "DW02 v0.6"
 runtime:
   python: ">=3.9"
@@ -18,8 +18,8 @@ resources:
   - /skills/weekly-skill/references/hedging-cleanup-rules.md
   - /skills/weekly-skill/examples/minimal_example/example.md
 diagnostics:
-  - /app/work/hedging_inventory.json
-  - /app/work/delivery_check.json
+  inventory: /app/work/hedging_inventory.json
+  verify: stdout
 delivery:
   primary: /app/output/result.json
   mirror: /app/output/revised_manuscript.md
