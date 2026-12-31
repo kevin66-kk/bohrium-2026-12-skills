@@ -1,0 +1,28 @@
+name: clean-research-tables
+version: "1.0.0"
+language: zh-CN
+runtime:
+  python: ">=3.9"
+  install: "无需安装第三方包。三个脚本同目录保留，用 python -B -X utf8 调用。"
+  required_packages: []
+  network: false
+  execution: "单进程，无随机采样，整表驻内存"
+  input: "/input"
+  work: "/app/work"
+  output: "/app/output"
+  skill: "/skills/weekly-skill"
+  entry: "SKILL.md"
+  budget: {requests: 64, seconds: 900, tokens_per_response: 16384}
+scripts:
+  - {path: scripts/profile_raw.py, role: "严格读取与原表体检"}
+  - {path: scripts/clean_pipeline.py, role: "输入登记、按规则清洗与清单", imports: [profile_raw]}
+  - {path: scripts/verify_consistency.py, role: "落盘对账、算术逆查与契约检查", imports: [profile_raw, clean_pipeline]}
+templates:
+  - templates/rules_schema.json
+  - templates/data_dictionary_template.json
+  - templates/quality_report_template.md
+references:
+  - references/cleaning-standards.md
+example: examples/minimal_example/example.md
+source: "本包自带脚本和合成示例。运行时的数据字典、QC、工单与转录表须读取实际案例文件。"
+maintenance: "修改单位表、规则解析或输出列时，同步更新模板、独立核验与合成样例，复跑后再使用。"

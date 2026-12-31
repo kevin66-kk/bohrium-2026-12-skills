@@ -1,0 +1,36 @@
+name: audit-research-statistics
+version: "1.0.0"
+entrypoint: /app/submission/SKILL.md
+mount: /skills/weekly-skill
+runtime:
+  input: /input
+  work: /app/work
+  output: /app/output
+  network: false
+  dependencies:
+    - "Python >= 3.10 (stdlib including sqlite3)"
+    - "NumPy >= 1.23"
+  optional:
+    - "SciPy >= 1.10 for Shapiro-Wilk, D'Agostino, Tukey and distribution functions"
+  install_if_permitted: "python -m pip install 'numpy>=1.23' 'scipy>=1.10'"
+  probe: "python -B -c \"import sys,sqlite3,numpy,importlib.util; print(sys.version,sqlite3.sqlite_version,numpy.__version__,importlib.util.find_spec('scipy') is not None)\""
+  tested:
+    python: "3.14.6"
+    numpy: "2.5.2"
+    scipy: "1.18.1"
+    sqlite: "3.50.4"
+  seed: 42
+  bootstrap_default: 999
+  inputs: [CSV, TSV, JSON, JSONL, SQLite]
+  sources:
+    - https://www.python.org/
+    - https://pypi.org/project/numpy/
+    - https://pypi.org/project/scipy/
+  artifacts:
+    - inspection.json
+    - stats_results.json
+    - stats_report.md
+    - cleaned.csv
+    - verification.svg (optional)
+    - result.json
+    - audit.json

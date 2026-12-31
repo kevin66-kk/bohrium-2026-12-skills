@@ -1,0 +1,36 @@
+name: multistep-scientific-analysis
+version: "1.0.0"
+entrypoint: SKILL.md
+mount: /skills/weekly-skill
+runner: scripts/pipeline_runner.py
+verifier: scripts/verify_pipeline.py
+runtime:
+  python: ">=3.9, with standard sqlite3"
+  packages:
+    required: ["numpy>=1.22", "matplotlib>=3.5", "Pillow>=9"]
+    optional: ["scipy>=1.9"]
+    source: "Python standard library and public PyPI packages, use installed packages first"
+    installation: 'python -m pip install "numpy>=1.22" "matplotlib>=3.5" "Pillow>=9"'
+    fallback: "NumPy, scalar distribution functions and exact or resampling methods without SciPy"
+  network: "none for execution"
+  display: "headless Agg, bundled DejaVu Sans with aliases if glyphs are absent"
+resources:
+  - path: scripts/science.py
+    source: "local implementation, imported by analyze"
+  - path: examples/minimal_example/materialize.py
+    source: "original synthetic example, no external data"
+  - path: references/orchestration-playbook.md
+    source: "workflow reference"
+paths:
+  input: /input
+  case: /input/case.json
+  work: /app/work
+  output: /app/output
+budget:
+  requests: 64
+  seconds: 900
+  response_tokens_including_reasoning: 16384
+limits:
+  - "Memory-resident tabular snapshots with a header, JSON records or SQLite tables"
+  - "Independent observations for inference. No automatic causal, longitudinal or survey model"
+  - "Dedicated work and output per case. One writer at a time"

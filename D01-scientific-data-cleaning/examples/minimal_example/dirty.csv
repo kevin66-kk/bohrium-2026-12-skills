@@ -1,0 +1,12 @@
+id,metric,value,unit
+G-01,C,1.250e-2,g/L
+G-01,C,1.250e-2,g/L
+G-01,T,298.15,K
+G-02,C,ND,mg/L
+G-03,C,<0.05,mg/L
+G-04,C,-999,mg/L
+G-05,C,,mg/L
+G-06,C,0,mg/L
+G-07,C,110,mg/L
+G-08,C,15.0,mg/L
+ｇ－０８,C,16.0,mg/L

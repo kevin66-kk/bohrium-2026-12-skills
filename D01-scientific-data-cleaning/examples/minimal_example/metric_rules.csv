@@ -1,0 +1,3 @@
+metric,source_units,target_unit,min,max,action
+C,mg/L|g/L,mg/L,0,100,flag_keep
+T,°C|K,°C,0,50,flag_keep

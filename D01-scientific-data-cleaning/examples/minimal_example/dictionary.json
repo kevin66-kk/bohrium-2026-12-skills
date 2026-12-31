@@ -1,0 +1,17 @@
+{
+  "source": "合成表 S1，按已发表汇总表的结构模拟转录。每行代表一个组别的一项汇总值。",
+  "primary_key": ["id", "metric"],
+  "fields": {
+    "id": "表内组别编码，保留前导零。全半角、大小写和连字符差异可用于发现疑似同组记录。",
+    "metric": "C 为浓度，T 为温度。允许的单位及质控区间见 metric_rules.csv。",
+    "value": "原表印刷值或特殊码。尖括号后的限值沿用本行源单位。",
+    "unit": "转录的源单位，换算后另列目标单位。"
+  },
+  "value_codes": {
+    "ND": "UNMEASURED",
+    "<0.05": "BELOW_LOD",
+    "-999": "INVALID_SOURCE",
+    "": "MISSING_ENTRY",
+    "0": "TRUE_ZERO"
+  }
+}

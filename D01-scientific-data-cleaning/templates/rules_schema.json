@@ -1,0 +1,81 @@
+{
+  "usage": "这是带注释的配置模板。复制 example 内层对象作为 rules.json，逐项替换，删除未用选项。未知规则键和重复 JSON 键会报错。数值常量建议用十进制字符串。",
+  "example": {
+    "basis": "清洗工单 §2–4，字典第 1–4 行，单位表 metric=A",
+    "encoding": "utf-8-sig",
+    "delimiter": ",",
+    "primary_key": ["id", "metric"],
+    "drop_exact": false,
+    "repair_mojibake": false,
+    "strip_controls": false,
+    "fields": {
+      "id": {"type": "text", "normalize": false},
+      "metric": {"type": "text"},
+      "unit": {"type": "text"},
+      "value": {
+        "type": "number",
+        "unit_column": "unit",
+        "thousands": true,
+        "use_defaults": false,
+        "missing": {
+          "": "MISSING_ENTRY",
+          "NA": "MISSING_ENTRY",
+          "ND": "UNMEASURED",
+          "<LOD": "BELOW_LOD",
+          "<0.05": "BELOW_LOD",
+          "-999": "INVALID_SOURCE"
+        },
+        "by": "metric",
+        "metrics": {
+          "A": {
+            "basis": "单位表第 2 行，按 mg/L 比较",
+            "target_unit": "mg/L",
+            "allowed_units": ["mg/L", "μg/mL", "g/L"],
+            "min": "0",
+            "max": "100",
+            "distribution": false
+          }
+        }
+      }
+    },
+    "export": {
+      "file": "analysis.csv",
+      "columns": {"id": "id", "metric": "metric", "value": "value", "unit": "value__unit", "state": "value__state", "source_row": "__row"}
+    },
+    "result_fields": {"table": "analysis.csv", "quality": "$fields", "row_counts": "$summary"},
+    "uncertainties": []
+  },
+  "top_level": {
+    "basis": "配置列或去重时必填，定位文件、条款和口径。case_id 有 --case 时继承，否则可显式提供。",
+    "encoding": "auto 或 Python 编解码器名。utf-8-sig 兼容无 BOM 的 UTF-8。delimiter 可填 auto、tab 或单字符。",
+    "primary_key": "按原表头顺序列出真实复合键，[] 不检查键冲突。drop_exact 默认 false，true 才按整行原串相同留首条。",
+    "fields": "以源列名为键。未配置列不会丢弃，结果标 partial。不要将多个不同指标共用同一无条件范围。",
+    "repair_mojibake / strip_controls": "默认 false。仅在已证实的编码或传输错误下按列启用，也可对已配置列全局启用。",
+    "export": "可选。file 是独立 CSV 文件名。columns 按目标顺序从净表取列。审计将逐值比对，不能覆盖主输出。",
+    "result_fields": "对应契约额外字段。填真实路径、字面 JSON、$summary 行数、$fields 逐列统计、$report 报告对象、$cleaned / $review / $log / $export 表行数组（各格为字符串）。保留 case_id/status/evidence/uncertainties/summary/sha256/unresolved。数据量大宜用文件路径。由脚本解析的 JSON 规则小数字面量按字符串保存。",
+    "uncertainties": "随案限制字符串列表。使用 --case 时拒绝任何 impute。"
+  },
+  "field_keys": {
+    "type": "text（默认）、number、date。已配置列 normalize 默认 true，仅转全角 ASCII、去首尾空白。原串见日志。",
+    "formats": "date 专用。格式按 datetime.strptime，默认仅 %Y-%m-%d。多个解析日期不一致则复核。",
+    "missing": "原码到状态的字典，大小写不敏感，显式映射优先。空串始终属于缺失。use_defaults 对 number/date 默认 true，对 text 默认 false，关闭后逐项列齐真实码。",
+    "by / metrics": "by 指向指标列；metrics 按规范化后的指标串精确查找，指标覆盖同名选项，missing 合并。未知指标留空标记。宽表可直接配置字段级目标单位与上下限。",
+    "unit_column / source_unit": "二选一。前者读取同行源单位，空白不补。后者给整列指定有据的源单位。不填两者且只给 target_unit 等于声明整列已在目标单位。",
+    "target_unit / allowed_units": "存在单位规则时给定非空目标单位。允许单位列表应来自字典。未知量纲或不允许的换算标无效。",
+    "conversions": "可选显式仿射换算，按源单位为键，value × factor + offset，必须写 basis。仅在该字段/指标生效。仅用于工单证实的同量纲单位。",
+    "inline_unit": "默认 false。true 从数字尾部提取单位，和独立列冲突时复核。只有行内单位时不另设 source_unit。",
+    "thousands": "默认 true，仅接受严格三位逗号分组。小数逗号不可当千位。",
+    "min / max": "按目标单位的闭区间，可单边。distribution 默认 false；true 仅限有据的可比组诊断，n>=5。",
+    "basis": "覆盖顶层依据，每个指标建议指向具体 QC 行。"
+  },
+  "independent_field_examples": {
+    "measured_at": {"type": "date", "formats": ["%Y/%m/%d", "%Y-%m-%dT%H:%M:%S%z"]},
+    "voltage": {"type": "number", "source_unit": "mV", "target_unit": "V"},
+    "mass_per_volume": {
+      "type": "number",
+      "unit_column": "unit",
+      "target_unit": "mg/L",
+      "conversions": {"mg/dL": {"factor": "10", "offset": "0", "basis": "字典单位定义，1 dL=0.1 L"}}
+    }
+  }
+}

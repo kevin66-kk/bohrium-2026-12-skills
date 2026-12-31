@@ -1,0 +1,63 @@
+# External dataset metadata only. Do not preload case inputs or future requests.
+dataset:
+  id: paper2arm-task-challenge-7817b701-32524f5a
+  version: '1'
+  manifest: public-manifest.json
+  sha256: f54db5fdcf32e5111443926ef112fc6be3e8b4aa9d148c0d6a9384f2a6e198d8
+environment:
+  docker_image: registry.dp.tech/dptech/dp/native/prod-3732438/20675/weekly-skills-dsh-science-20261031-r2@sha256:3bfcef5dd29c9b362891127d2c9d56d79d39cb7b82b829b6657ec1b16214d834
+  workdir: /app
+resources:
+- description: ''
+  kind: data
+  name: case-c01-input
+  sha256: b86e7ea5557a6d9eb4275323530a2decb0d9704ab1a608601703a68f9df68780
+  size: 655
+  staged_path: resources/cases/C01/input.json
+- description: ''
+  kind: data
+  name: case-c02-input
+  sha256: 94c4fbebdc85aaa69bbee665f4a9023342d61ac99c29a3aadbaf1ea715777779
+  size: 651
+  staged_path: resources/cases/C02/input.json
+- description: ''
+  kind: data
+  name: case-c03-input
+  sha256: 8f0734bc0348b0e9ffdcd081bed15d48eb5233e55a0e02db685982abd732002c
+  size: 691
+  staged_path: resources/cases/C03/input.json
+- description: ''
+  kind: data
+  name: common-task-instruction
+  sha256: f0338df85552824d4cca34e6e695cc23a0a5b54e6e453db46c20015d48cfb711
+  size: 236
+  staged_path: resources/common/task-instruction.txt
+- description: ''
+  kind: data
+  name: common-output-requirements
+  sha256: 60e9922dfeba38b2db57ab86603ca988943554379d9e77921979554874c80beb
+  size: 696
+  staged_path: resources/common/output-requirements.md
+harness:
+  name: DeepSeek Harness
+  entry: /app/submission/SKILL.md
+  mount: /skills/weekly-skill
+  network: false
+  max_requests: 64
+  seconds: 900
+  tokens_per_response_including_reasoning: 16384
+checker:
+  path: scripts/boundary_check.py
+  optional: true
+  python: '>=3.9'
+  stdlib:
+  - argparse
+  - decimal
+  - difflib
+  - json
+  - pathlib
+  - re
+  - sys
+  - unicodedata
+  packages: []
+  encoding: UTF-8

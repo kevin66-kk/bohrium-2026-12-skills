@@ -1,0 +1,19 @@
+{
+  "purpose": "填写真实来源定位和字段语义，供编写规则时核对。删除示例值。",
+  "source": {"file": "", "publication": "", "table_page": "", "sha256": "", "bytes": null},
+  "record_grain": "每条转录对应的组、指标和印刷统计量",
+  "primary_key": ["table_id", "group", "metric", "statistic"],
+  "workorder": {"file": "", "clauses": [], "exact_duplicates": "retain_pending_instruction"},
+  "fields": [
+    {"name": "table_id", "type": "text", "role": "key", "location": ""},
+    {"name": "group", "type": "text", "role": "key", "location": ""},
+    {"name": "metric", "type": "text", "role": "metric_selector", "location": ""},
+    {"name": "statistic", "type": "text", "role": "printed_statistic_label", "location": ""},
+    {"name": "value", "type": "number", "role": "transcribed_value", "unit_column": "unit", "missing_codes": {}, "location": ""},
+    {"name": "unit", "type": "text", "role": "source_unit", "location": ""}
+  ],
+  "metric_rules": [
+    {"metric": "", "target_unit": "", "allowed_units": [], "conversion_basis": "", "min": null, "max": null, "qc_action": "flag_keep", "location": ""}
+  ],
+  "open_questions": []
+}

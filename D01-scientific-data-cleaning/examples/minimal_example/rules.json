@@ -1,0 +1,23 @@
+{
+  "case_id": "synthetic-demo",
+  "encoding": "auto",
+  "delimiter": ",",
+  "primary_key": ["id", "metric"],
+  "drop_exact": true,
+  "basis": "workorder.md §1–4, dictionary.json",
+  "fields": {
+    "id": {"type": "text"},
+    "metric": {"type": "text"},
+    "value": {
+      "type": "number",
+      "unit_column": "unit",
+      "missing": {"ND": "UNMEASURED", "<0.05": "BELOW_LOD", "-999": "INVALID_SOURCE", "": "MISSING_ENTRY"},
+      "by": "metric",
+      "metrics": {
+        "C": {"target_unit": "mg/L", "min": "0", "max": "100", "basis": "metric_rules.csv#C"},
+        "T": {"target_unit": "°C", "min": "0", "max": "50", "basis": "metric_rules.csv#T"}
+      }
+    },
+    "unit": {"type": "text"}
+  }
+}

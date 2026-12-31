@@ -1,0 +1,37 @@
+name: research-data-visualization
+version: "1.0.0"
+language: Python
+runtime:
+  python: ">=3.10"
+  standard_library: [csv, json, sqlite3, hashlib, argparse, statistics]
+  required:
+    numpy: ">=1.23"
+    matplotlib: ">=3.7"
+    Pillow: ">=9.2"
+  optional:
+    PyMuPDF: ">=1.23 for CJK fallback, embedded fonts and PDF image inspection"
+  install_if_available: "python -m pip install 'numpy>=1.23' 'matplotlib>=3.7' 'Pillow>=9.2' 'PyMuPDF>=1.23'"
+  origin: "Python standard library and the named packages from PyPI or the platform image"
+  fonts:
+    latin: "Matplotlib bundled DejaVu Sans"
+    chinese: "PyMuPDF Font(cjk) or installed TrueType fonts with glyph coverage"
+  cache: "Use a writable MPLCONFIGDIR under /app/work"
+  external_programs: []
+  network_at_runtime: false
+  dataset_included: false
+resources:
+  - scripts/profile_for_viz.py
+  - scripts/render_pub_figure.py
+  - scripts/audit_figure_pack.py
+  - references/viz-design-standards.md
+  - examples/minimal_example/README.md
+paths:
+  mount: /skills/weekly-skill
+  case: /input/case.json
+  work: /app/work
+  output: /app/output
+limits:
+  model_requests: 64
+  wall_seconds: 900
+  tokens_per_response_including_reasoning: 16384
+  note: "Requirements, not a claim of any package being preinstalled. Check imports locally."
