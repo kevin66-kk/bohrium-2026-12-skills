@@ -1,0 +1,84 @@
+{
+  "evidence": [
+    {
+      "evidence_id": "E01",
+      "term_id": "D01",
+      "source_id": "K1",
+      "excerpt_id": "K1-1",
+      "quote": "在本次定温测量中，平衡压力（equilibrium pressure）是每一步吸附达到平衡时气相的压力 p，单位为 kPa。",
+      "locator": "第 1 行",
+      "support_type": "bilingual_mapping",
+      "concept_note": "括注直接对应平衡压力。同句限定为定温条件下每一步达到平衡时的气相压力，p 记读数，单位为 kPa。"
+    },
+    {
+      "evidence_id": "E02",
+      "term_id": "D02",
+      "source_id": "K1",
+      "excerpt_id": "K1-2",
+      "quote": "以同一温度下纯吸附质的饱和蒸气压（saturation vapour pressure）p₀ 为参照，也用 kPa 表示。",
+      "locator": "第 2 行",
+      "support_type": "bilingual_mapping",
+      "concept_note": "括注直接给出饱和蒸气压的英文，保留 vapour 拼写。同句以同温、纯吸附质及参照用途界定 p₀。与 E01 的 p 同用 kPa，两者在 E03 的比值中位置不同。"
+    },
+    {
+      "evidence_id": "E03",
+      "term_id": "D03",
+      "source_id": "K1",
+      "excerpt_id": "K1-3",
+      "quote": "相对压力（relative pressure）取平衡压力与同温饱和蒸气压之比 p/p₀，无量纲。",
+      "locator": "第 3 行",
+      "support_type": "bilingual_mapping",
+      "concept_note": "括注所指为整个压力比。按原句顺序，分子为 E01 的平衡压力，分母为 E02 的同温参照压力，二者相除后无量纲。"
+    },
+    {
+      "evidence_id": "E04",
+      "term_id": "D04",
+      "source_id": "K2",
+      "excerpt_id": "K2-1",
+      "quote": "本表将每个平衡点的吸附量除以干样质量，所得比吸附量用 mmol/g 表示。",
+      "locator": "表头注 1",
+      "support_type": "definition",
+      "concept_note": "中文表头注将比吸附量定义为各平衡点的吸附量与干样质量之比。E05 的英文定义使用相同的取点条件、分子、分母和单位 mmol/g。两段均未说明干燥程序，配对限于此报告基准。"
+    },
+    {
+      "evidence_id": "E05",
+      "term_id": "D04",
+      "source_id": "K3",
+      "excerpt_id": "K3-1",
+      "quote": "At each equilibrium point, the specific amount adsorbed is the amount adsorbed divided by the dry sample mass, in mmol/g.",
+      "locator": "Caption, sentence 1",
+      "support_type": "definition",
+      "concept_note": "英文图注中 specific amount adsorbed 指商，amount adsorbed 仅作分子。dry sample mass 对应 E04 的干样质量，平衡点条件与 mmol/g 也吻合。不能据此判断两份材料是否使用同一试样。"
+    },
+    {
+      "evidence_id": "E06",
+      "term_id": "D05",
+      "source_id": "K4",
+      "excerpt_id": "K4-1",
+      "quote": "吸附支（adsorption branch）是本图中在固定温度下逐级升高压力并连接各平衡点所得的曲线段。",
+      "locator": "图 A 注 1",
+      "support_type": "bilingual_mapping",
+      "concept_note": "括注明示吸附支的英文。图 A 以固定温度下连接的平衡点界定曲线段，逐级升压是与 E07 区分的判据。"
+    },
+    {
+      "evidence_id": "E07",
+      "term_id": "D06",
+      "source_id": "K4",
+      "excerpt_id": "K4-2",
+      "quote": "脱附支（desorption branch）是同温下逐级降低压力并连接各平衡点所得的曲线段。",
+      "locator": "图 A 注 2",
+      "support_type": "bilingual_mapping",
+      "concept_note": "括注明示脱附支的英文。与 E06 共同的条件是同温、连接平衡点，差别在于逐级降压。图注未以曲线高低命名分支。"
+    },
+    {
+      "evidence_id": "E08",
+      "term_id": "D07",
+      "source_id": "K4",
+      "excerpt_id": "K4-3",
+      "quote": "回滞环",
+      "locator": "图 B 标签",
+      "support_type": "term_usage",
+      "concept_note": "图 B 标签只证实中文用词。图 A 两则注释分别解释一个分支，无法据此确定图 B 标签的英文、定义或识别条件。"
+    }
+  ]
+}

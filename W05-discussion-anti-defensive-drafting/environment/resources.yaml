@@ -1,5 +1,5 @@
 name: weekly-skill
-version: "1.0.0"
+version: "2.0.0"
 origin: "本包自编规则、标准库脚本及合成示例，交付规则依据题面 v0.10.10 和自然正文交付 v0.10"
 mount: /skills/weekly-skill
 entry: /skills/weekly-skill/SKILL.md

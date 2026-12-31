@@ -1,25 +1,26 @@
 name: weekly-skill
-version: "2.0.0"
+version: "3.0.0"
 language: zh-CN
 runtime:
   python: ">=3.9"
   encoding: UTF-8
   required_packages: []
   network: false
-  install: "整体挂载到 /skills/weekly-skill，保留两脚本同目录，用 python -B 调用，无需构建。"
+  install: "整体挂载到 /skills/weekly-skill，将 index_kb.py、workorders.py、verify_delivery.py 保持在 scripts 同一目录，用 python -B 调用，无需构建。"
   source: "Python 标准库，随解释器提供。"
 paths:
   skill: /skills/weekly-skill
   readonly_input: /input
   case: /input/case.json
   work_index: /app/work/kb_index.json
+  work_brief: /app/work/kb_brief.json
   work_check: /app/work/delivery_check.json
   agent_result: /app/output/result.json
   agent_report: /app/output/qa_report.md
 commands:
   build: "python -B /skills/weekly-skill/scripts/index_kb.py --input /input --out /app/work"
   search_example: "python -B /skills/weekly-skill/scripts/index_kb.py --search '旧名' --expand-aliases"
-  batch_example: "python -B /skills/weekly-skill/scripts/index_kb.py --batch /app/work/queries.json --limit 10"
+  batch_example: "python -B /skills/weekly-skill/scripts/index_kb.py --batch /app/work/kb_brief.json --limit 10"
   diff_example: "python -B /skills/weekly-skill/scripts/index_kb.py --diff '旧版.md' '新版.md'"
   verify: "python -B /skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work"
 optional_pdf_readers:
@@ -42,5 +43,6 @@ limits:
   - "不含 OCR、私人账号、外部检索或出版商原件。"
   - "全文索引在内存中构建。抽取顺序、缓存值、文件角色、别名与版本候选需回看原文。"
   - "DOCX 记录部件和段表坐标，不渲染页码。YAML、BibTeX 保留原行，字段提取只作线索。"
-  - "仅建库写入工作索引。实际恢复、归档和目录交付由 Agent 按工单完成。"
+  - "建库写 kb_index.json 与 kb_brief.json，体检仅写工作区内的 delivery_check.json。实际恢复、归档和目录交付由 Agent 按工单完成。"
+  - "工单字段、路径和文件角色按常见格式识别。预览最多 32 对，具体任务以原文和完整差异为准。"
   - "无默认答案和固定文档数。运行时按实际工单补充交付物。"

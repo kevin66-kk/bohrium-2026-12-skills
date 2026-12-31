@@ -1,39 +1,83 @@
-# 术语编辑与证据核对
+# 术语编纂与证据核对
 
-适用于给定专业语料中的中英术语建库、旧表评审和版本维护。优先服从当次任务及其模板。下文为缺省写法。可查 /skills/weekly-skill/examples/minimal_example/example.md 理解表间关系，不移用示例内容。
+## 先定范围和版本
 
-## 从原文判定概念
+1. 以 case.json 指向的 input.json 为准，核对模式、scope、brief、来源许可、material_version、数量目标与 run_profile。按当次预算提前留足写盘和复核时间。若案例有歧义，先从任务指定路径消歧，不合并多个案例。输入、旧表、模板永远只读。
+2. 盘点索引含全文或读失败原因。按 input_path、references 和 files 中当前案的路径读原件。检查 provenance、摘要值、source-cards 与来源索引的关系。索引的 indexed 只表示脚本读到了数据。Agent 未实际阅读的段落仍为 unread。
+3. 先读 work_sheet 和 work_sources。一个 source_id 表示一个可定位入口。同一入口的 JSON 与卡片只登记一次。相同 work_id 的多个入口可保留各自 source_id、原链接与定位，统计独立作品时只算一篇。缺标识再核对规范化 DOI、题名、作者与年份。题名相同但标识冲突须人工辨别，禁止因疑似同作删去证据。相同原句的镜像不增加独立支持力度。
+4. 由任务和输出模板确定字段，schema_skeleton.json 只辅助填表，逐份核实层级、类型与附加字段。清除示意行、枚举说明与占位值。生成记录不可将脚本运行时间当作 Agent 结束时间。未给版本或型号如实写未知。
 
-1. 先读 case.json 的交付约束、本案 input.json 的 scope、brief、来源范围和预算。以材料版本为准。只看本案及其明确共享的材料。检查 sources.json、来源卡、provenance、原始文献之间的对应关系。索引 files 含原文或读取失败说明，可按 path 分段查看。留意 warnings 和 work_sources，同一 work_id 的多个入口保留各自定位，统计独立文献时只算一次。不同 work_id 但 DOI 相同也须复核。
-2. 按主题定位真实词形，跟读前后文。比较中英两侧所指对象、被测量、单位与归一基准、方法、适用条件和排除项。优先用原文明示的对译。分属两篇的中英文材料须各自给出原句与定位，在 concept_note 逐点说明上述要素如何吻合、哪项仍未知。只靠字典直译、拼写相近或两个关键词并列，均不足以认定对应。
-3. 逐项问证据能支持什么。**term_usage** 证明原文实际用词。**definition** 要有界定、判据或足以界定对象的陈述。**bilingual_mapping** 要有明确对应关系。跨文献推断时，保留两侧真实支持类型、互指证据 ID 并写出比对理由，不把单语原文标作直接对译。不要为凑类型而重复同一句。同一条引文可以同时帮助理解上下文，说明其主要作用及限制。
-4. 含义、边界与两种表达均有支撑且无未决冲突，才收录。definition 用自己的话写“上位概念＋区分条件”，usage_boundary 给出适用和易混的反例，别把特定样品结论外推成通用标准。单复数、连字符、大小写、缩写只提示候选，检查所指相同才列为 aliases。保留符号大小写、上下标和单位。多义词分开标语境，不靠相同字面合并。
-5. 证据单侧、范围不足、读不到关键部分或冲突无法裁决，转待补证。保留可靠的一侧和实际证据，未知一侧按模板留空。旧表中错误译名可在 before 保存，不升级为别名。status_reason 说明“已知依据、仍缺哪一侧或什么边界、应回查何处”。区分 missing 未提供、unread 有材料未读、access_failed 尝试访问失败、concept_mismatch 有根据判定概念不符。没有全文不等于概念错误。
+## 如何决定收录
 
-## 依模式操作
+从**概念**开始，分别摘出中英文原形、位置和足以辨明所指的最短连续语段。再逐项回答下表，在 concept_note 或 status_reason 留下能改变裁决的关键对照。
 
-- **build**　逐主题查原文、归并候选、确定首选词形和稳定新 ID。汇报覆盖到的主题、缺口与对应证据，不把任务清单当作来源。没有足以形成候选的材料时，保留空数组并说明缺件，不为每个主题造词。
-- **audit**　以旧版每一行为单位追溯旧证。核对原文、具体位置、支持类型、双语和边界。逐 ID 在摘要或变更里说清原问题、保留或修订结论及依据，未改项也交代核对范围。旧笔记不能独立支撑学术收录。新版本记录旧库版本、来源和继承范围，保留有效证据 ID。若引文所指或内容变了，另给新证据 ID 并留旧值。
-- **maintain / update**　先做旧表核对。再逐 request_id 记录执行、部分执行或无法执行及原因，关联受影响 ID。无变更的请求也在摘要中答复。修订沿用原 ID。合并保留主 ID，逐个被合并 ID 写指向，重连有效证据并去重。转待补证仍使用原 ID。新增先检索旧词和别名，分配未用过的 ID。不得重用已合并 ID。原版本只读。
+| 核对项 | 两侧必须比对的内容 | 常见错误 |
+|---|---|---|
+| 对象与上位概念 | 整件试样、特定孔段、单一特征或整条曲线 | 用同一词根认定同义 |
+| 被测量与量纲 | 体积、面积、长度、比值，单位与分母基准 | 将单位质量的量与总量合并 |
+| 条件与操作定义 | 样品状态、探针、方法、平衡条件、几何模型 | 把单一实验的方法写成通用定义 |
+| 边界与反例 | 排除项、临界点、相邻概念、适用范围 | 从图示或记忆补上等号、机理和阈值 |
 
-**多孔材料案例的核对问题**　孔容的两侧是否都指相同的体积量，是否涉及单位质量、总体或某一孔段？孔宽、孔径、直径的几何前提和分界点归属是否明示？分布的横坐标和归一方式相同吗？表面积有无特定测定方法或比表面积限定？等温线、吸脱附分支、回滞环各自描述的是整条曲线还是某个特征？按原文逐一辨别。数值阈值、开闭区间和机理不得凭记忆补齐。若请求还涉及同论文不同入口或未取得全文，分别交代去重和受影响的结论。
+- **同句明示对译**要看两种名称究竟修饰哪一对象。括注中的单位、仪器、算法名不能径作英文译名。**跨文献等值**需要两侧各有原句和具体位置，逐一比较上述要素，在 concept_note 互指证据 ID 并说明吻合与未知之处。保留两条各自真实的支持类型。
+- **term_usage** 证明实际用词。**definition** 证明含义、操作判据或足以区分所指的陈述。**bilingual_mapping** 仅用于原文明示的对译。每条选主要作用，附注说明同句还能支撑哪些判断。禁止将单语句标为直接对译，禁止复制同一句凑类型。关键词只支持用法。
+- **collected** 须同时有中英表达、概念等值、定义与边界，且无未决冲突。definition 用上位概念与区分特征简述，usage_boundary 写能用的条件和容易误用的近邻。表内状态只表示整理者收录，评审结论另记。比对单复数、连字符、大小写、缩略词和旧别名后，只将已证实同义的实际词形收入 aliases，保留单位、上下标及符号大小写。歧义词分列，错译只留在修订前值。
+- **pending** 保留可核的一侧与有效证据 ID，未知字段按模板留空，无证据写空数组。status_reason 必须指出已知依据、缺哪一侧或哪个判据、下一步去哪里找什么。仅有一语、仅列关键词、二手笔记、定义缺失或范围争议未决都不得收录。缺件不能凭任务说明臆造候选。
 
-## 最小交付与自查
-
-均用 UTF-8。先看真实模板和 result.json 的必填键、层级、值类型与目录要求。下列文件名均相对本案交付目录。相对 outputs/案例号 保留整段，不与其他案例混放。不向 /input 写文件。
-
-| 文件 | 对象与逐行字段 |
+| 事实状态 | 如何记录与处理 |
 |---|---|
-| terms.json | library_version 和 terms 数组。每行 term_id、zh、en、subfield、definition、usage_boundary、aliases 数组、evidence_ids 数组、status=collected、status_reason |
-| pending.json | terms 数组，同字段，status=pending。没有候选也保留 {"terms":[]} |
-| sources.json | sources 数组。每项 source_id、work_id、title、language、url、read_scope、excerpts 数组。保留原有作者、年份、DOI 等文献标识，缺链接如实注明。每段 excerpt_id、quote、locator |
-| evidence.json | evidence 数组。每项 evidence_id、term_id、source_id、excerpt_id、quote、locator、support_type、concept_note |
-| changes.json | changes 数组。推荐 action、term_id、before、after、reason、evidence_ids。维护可加 request_id、from_version、to_version。合并以旧 ID 作 term_id 并加 merged_into。before、after 保存可比较的原值与新值，宜用完整行，新增 before 为 null。建新表可写 {"changes":[]} |
-| run-log.json | model、tools、mode、network_used、started_at、ended_at、human_edits、limitations。记录实测含时区的起止时间、实际模型及可知版本、工具和材料版本。不可见的信息写未知。保留输入模式名 |
-| summary.md | 任务范围、版本、覆盖、正式和待补证各多少、独立文献数、关键判断、逐项修订、未完成及原因、下一步补证。数量不足说明原因，不能声称收录即获第三方认可 |
+| missing | 输入未提供所需材料或字段。写明缺件和应补的原件位置 |
+| unread | 材料已在场但未读、无法辨识或预算用尽。列明待阅页段，不用其作证 |
+| access_failed | 明示全文受限或实际获取失败。注明依据与受影响结论，若摘要已读可仅引用摘要。没有发起访问就不写尝试过 |
+| concept_mismatch | 有证据证明两侧概念不对应。列出相冲突的对象、量纲或条件，保留旧值并修正，无法核定新对应则待补证 |
 
-**原文链**　从原始字段直接复制必要的连续片段，保持标点、空格、大小写和原语言，不作拼接、省略、翻译或纠错。来源卡的情境摘要、编者注、旧证和模板不能给引文作证。沿用原 excerpt_id 和原定位，同一 source_id 下唯一。两表的短句和 locator 宜完全相同。可用页码、节、表行、摘要句序或关键词位置精确回查，仅给链接不足。只见摘要、关键词或摘录就逐源写明，不声称读了全文。PDF 无文本层、提取乱码或分页有疑问时，用已有离线工具逐页看原文，不能辨认则记明未读范围。
+四态用于说明事实，不能替代两表的 status。可同时描述不同材料或不同阶段。未提供全文且无受限记录时用 missing。单侧不足不能据此判不对应。已证明旧译错误且找到了合格的新对译时，可修订后收录。
 
-**双向复查**　两张术语表的 ID 唯一且互斥。逐条从 evidence_ids 查回 evidence.term_id，再以 (source_id, excerpt_id) 回原件核字。反向排查孤证。逐一检查旧 ID 仍在两表之一或有合并记录指向现存 ID，变更引用的是本版有效证据。逐一核对请求、计数和 result.json。体检器按字面发现线索，别名、翻译判断、限定条件和目录外的原件需人工或模型复核。
+## 按模式执行
 
-**留档**　按题面将自动原始七件套保存在本案 raw/，不要递归复制 raw/，不要覆盖已有原始版本。人工改动须单列 actor=human、时间、前后值、理由和依据，同步日志和最终结果。若上层契约限定输出白名单，依其归档规定处理。原始材料、配置和模板保持只读。参考运行上限以 run_profile 为准，提前为落盘和复查留出时间。
+### audit
+
+先固定旧库来源、版本与继承范围。逐行读 old_diagnostics、旧证和原件，复核引用、支持类型和对译，逐 term_id 留结论。预检提示只用于安排回查。不得将模拟旧表视为既有审定成果。
+
+| 裁决 | 落盘方式 |
+|---|---|
+| 原样保留 | 原 ID 进正式表，摘要写明保留依据和核对范围 |
+| 修订后收录 | 原 ID 进正式表，changes 保存修改前后值、证据及理由 |
+| 归并 | 选择证据可靠、有连续使用记录的主 ID。每个并入行以旧 ID 作 term_id，merged_into 指向现存主 ID，before 保存旧行，after 保存主行，解释同义判据与选择依据 |
+| 转待补证 | 沿用旧 ID，保留可靠部分，记录原状态、缺口与回查动作。旧笔记无原件也要逐行交代 |
+
+证据仍有效且关联不变时沿用原 ID。改变归属、引文或定位时分配新 ID，保存旧证与新证对应，重连主行并去重。被合并 ID 不再用作新词条。主行本身有修改时另记一笔。以旧 ID 集合对照两表和归并去向，避免静默丢条。
+
+### build
+
+逐个 brief 主题查实际原句，先筛候选再去重。为独立概念分配稳定新 ID，串起表、证据、来源。摘要逐主题记录命中或缺口，说明真实搜集范围、独立材料数和不足目标的原因。离线只报告所给原件，禁止声称已联网。新表初次交付写 `{"changes":[]}`。无原件且无可识别候选也照交空表与缺件说明。
+
+### maintain / update
+
+先按 audit 核对旧版，再对照 requests 清单。每项在 changes 或 summary 单独写出完整 request_id、完成程度、涉及 ID、依据、结果与限制。无改动也写理由。不要只枚举编号。新增先查旧名及别名，分配未用 ID，before 为 null。对材料表征任务逐项检查下列问题，结论取自当前原件。
+
+1. 孔容是否指同一体积量，是否按质量归一，是否限某个孔段？表面积是否有特定测定方法或比表面积限定？
+2. 重复词形的定义、坐标、分箱与归一基准是否一致？并入哪一行，哪些证据可转接？
+3. 同作入口分别对应哪些 source_id 和 work_id？说明保留定位与去重后的独立篇数。
+4. 孔宽、孔径、直径是否有几何前提？逐字符核对原数值、单位、开闭端点与适用孔型。未明示的端点不得补齐。
+5. 新概念如回滞环，区分等温线整体、吸脱附分支与曲线特征。核查双语、定义、图注和条件，不从图名猜机制。
+6. 逐源说明未获全文的事实状态、仍可核的结论、哪些须暂缓及补证位置。
+
+## 落盘与复核
+
+七件均为 UTF-8。相对 `outputs/X` 保留整段映射至 `/app/output/outputs/X`。绝对 `/app/output/outputs/X` 不重复拼接。以实际契约为准，目录越界或冲突先核实，禁止覆盖输入。没有平台细则时采用以下字段。
+
+| 文件 | 内容 |
+|---|---|
+| terms.json | library_version 和 terms。每行 term_id、zh、en、subfield、definition、usage_boundary、aliases 数组、evidence_ids 数组、status、status_reason |
+| pending.json | terms 同字段，status=pending，空表仍有 terms 数组 |
+| sources.json | sources 含 source_id、work_id、title、language、url、read_scope、excerpts。保留已给的作者、出版年、DOI 等真实标识，链接缺失可用 null。每段 excerpt_id、quote、locator |
+| evidence.json | evidence 含 evidence_id、term_id、source_id、excerpt_id、quote、locator、support_type、concept_note |
+| changes.json | changes 含 action、term_id、before、after、reason、evidence_ids，按需加 merged_into、request_id、from_version、to_version。快照宜用完整行 |
+| run-log.json | model、tools、mode、network_used、started_at、ended_at、human_edits、limitations，附材料版本。记录实际工具与含时区起止时间 |
+| summary.md | 范围与版本、两表实数、独立作品数、关键依据、逐项处置、未完成部分和下一步 |
+
+**从原件核字。** 两表 quote 沿用原 excerpt_id 与定位，复制同一连续短句，保持空格、标点、大小写与原语言，不翻译、补词、删词拼接或纠错。情境摘要、卡片编者注、旧证和模板不能自证。定位具体到页、节、表行、摘要句序或关键词位置，单给链接不足。仅见摘要、片段或关键词就逐源注明，勿声称读了全文。PDF 无文本层或版面不可靠时须离线逐页核对，无法辨认则记 unread。
+
+**交付同步。** 首次直接写七件并逐件另存 raw/，不递归、不覆盖。修订保留原始版，按实际操作者记录时间、原因、依据及前后值。真实人工改动在 changes 和 human_edits 单列 actor=human，自动复核另记。同步写 /app/output/result.json，按当次契约核对字段与嵌入值。未给契约时至少写原 case_id、mode、directory、files（七个文件名映射到相对 /app/output 的路径）、counts.collected、counts.pending 与 limitations。可加 independent_work_count，勿拿来源入口数代替。
+
+**最后核对。** 两表 ID 唯一互斥。从 evidence_ids 回查 evidence.term_id、(source_id, excerpt_id)、quote 与 locator，再反向排孤证。逐个核对旧 ID、合并目标、请求、文件路径和计数。预算将尽即停止扩展，将已知但证据不足的候选留待补证，在日志与摘要列出未读范围、未完成请求和原因，交齐七件、raw 与结果。字面比对不能裁定同义、量纲或语境。

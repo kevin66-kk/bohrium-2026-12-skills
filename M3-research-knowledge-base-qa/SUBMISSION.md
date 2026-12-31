@@ -1,45 +1,61 @@
 # 科研知识库问答 · M3
 
-赛题 `challenge-80dd5ddc`，版本 2.0.0。适用于有权读取的本地科研资料、目录修复工单和有来源约束的批量问答。
+赛题 `challenge-80dd5ddc`，版本 3.0.0。面向获授权的本地科研资料库。
 
 ## 好任务
 
-课题交接时，同一观测记录的两版可能连“是否达到门限”都写反。旧稿换名后仍在库里，新稿又有一份备份，简单计数会把副本当成独立证据。研究员需要知道该采用哪一版、管理说明管到哪里、其他资料能否互证，以及哪些问题仍缺原始记录。交接人还要能重开目录，按旧称找到可读文件，复算哈希并回到结论所在行。
+课题交接时，旧稿和现行稿可能对同一读数给出相反判定。改名的副本会让单一来源看起来有多份佐证。问题表中的假设也可能成为搜索命中。交接人需要知道每条判断来自哪一版、哪一行，哪条管理规则适用，哪些文件缺失或受限，以及如何按原 ID 和旧称找回可读资料。
 
 ## 好作品
 
-整体安装到 `/skills/weekly-skill`，保留两脚本相邻。以“按本次工单修复资料库，恢复指定文件，逐问附原文和版本依据”调用 Agent，入口为 `/skills/weekly-skill/SKILL.md`。通读真实 `/input/case.json`、task.md、问题与管理记录。所有材料只读。
+整体挂载到 `/skills/weekly-skill`，保留 scripts 下三个 Python 文件的位置。可请求 Agent “按本地工单修复目录并恢复指定副本，逐问回链，说明冲突、缺件和撤销步骤”。入口为 `/skills/weekly-skill/SKILL.md`。
 
-1. **建库与复查**。执行下面的第一条命令。其余命令仅作示例，替换为实际检索式、工单表和相对路径。索引在 `/app/work/kb_index.json`，保留文件与目录权限、字节数、SHA-256、重复组、全文坐标、别名和版本候选、失败及空页。按原 ID 对齐问题和零命中项。路径召回只用于导航，核读上下文后再引证。
+### 1　只读建库与核读
 
 ```sh
 python -B /skills/weekly-skill/scripts/index_kb.py --input /input --out /app/work
-python -B /skills/weekly-skill/scripts/index_kb.py --batch /input/questions.tsv --limit 8
-python -B /skills/weekly-skill/scripts/index_kb.py --search '指标' --alias '旧称' --expand-aliases
-python -B /skills/weekly-skill/scripts/index_kb.py --diff '记录_v1.md' '记录_v2.md'
-python -B /skills/weekly-skill/scripts/index_kb.py --show '记录_v2.md' --lines 1-80
 ```
 
-2. **直接交付**。Agent 按原 case_id 和真实 output_contract 直接写 `/app/output/result.json`，同步写 `/app/output/qa_report.md`。在该目录实做工单要求的修复、归档映射、目录重建或独立副本恢复，记录源与目标、前后哈希、跳过、冲突及回退。重开产物，按 ID、别名和正文复查。逐问绑定连续原文、版本、路径、哈希和坐标。单版确证要查适用范围。冲突并列双方，只有存在有效管理依据时才裁决。区分查尽无依据与材料受限待核。
+读 `/app/work/kb_brief.json`。对照真实 case.json、task.md 和表格，核准 workorder_checklist 内的问题 ID、显式检索式、操作、交付路径及契约。six_dimensions 列出文件类型、元数据字段与出处、目录层级、重复路径、候选版本差异、权限与来源。缺件单列，版本差异附两侧原句和坐标。原文、别名和完整映射在 `/app/work/kb_index.json`。工单和问题表只用于核对任务。
 
-3. **只读体检**。执行 `python -B /skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work`，读取 `/app/work/delivery_check.json`。结果 JSON 无效、缺 case_id、缺必填项、占位或类型冲突返回 1。引文、旧版单引、实物与哈希、重复和异常遗漏只告警。Agent 复核原件后修正并重跑。体检不重写交付文件。
+以下示例按需选用。先审核摘要中的 queries，按工单选择字面或正则。混合模式分批查。回读差异和上下文时换用实际相对路径。
 
-### 环境与维护
+```sh
+python -B /skills/weekly-skill/scripts/index_kb.py --batch /app/work/kb_brief.json --limit 8
+python -B /skills/weekly-skill/scripts/index_kb.py --search '旧称' --expand-aliases
+python -B /skills/weekly-skill/scripts/index_kb.py --diff '记录_v1.md' '记录_v2.md'
+python -B /skills/weekly-skill/scripts/index_kb.py --show '记录_v2.md' --lines 1-40
+```
 
-Python 3.9 以上，建议 UTF-8。标准库处理文本、JSON、CSV/TSV、YAML、BibTeX、静态 HTML、DOCX 和 XLSX。PDF 依次尝试已有 PyMuPDF、pypdf。依赖来源和部署说明见 `/skills/weekly-skill/environment/resources.yaml`。权限受限、加密、扫描页或没有 PDF 解析器时保留可得信息和补查条件。无 OCR、在线检索、私有账号或出版商数据库访问。全文索引需有足够内存和磁盘。
+### 2　按工单交付
 
-文件角色、别名、管理说明关联和差异标签均为候选，需回读原件。DOCX 按部件和段表定位，不能推出印刷页。源文件、解析器、元数据或规则变化后重新建库，重查哈希和页行。详见 `/skills/weekly-skill/references/kb-qa-standards.md`。可复跑的虚构示例见 `/skills/weekly-skill/examples/minimal_example/example.md`。
+Agent 在 `/app/output` 实际生成修复件、可查目录或独立恢复副本。重开源和目标，复算完整 SHA-256，按 ID、别名和正文重查。记录变更、失败、跳过和回退步骤。保留所有路径，同哈希只计一次。
+
+尽早直写 `/app/output/result.json` 和 `/app/output/qa_report.md`。原样保留 case_id，逐字段满足真实 output_contract。每个关键论断绑定证据 ID、文件、版号、哈希、坐标与连续逐字短引。单版注明条件。冲突并引双方，有管理依据才裁决并说明旧版偏差。相关材料查尽仍无依据与相关原件受限待核分开写，均列检索式、范围、缺件和补查路径。只交工作索引无法完成恢复工单。
+
+### 3　只读体检
+
+```sh
+python -B /skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work
+```
+
+读 `/app/work/delivery_check.json`。结果 JSON 无效、缺 case_id、缺必填、必填占位或类型不符返回 1。逐问回链、同哈希重复计证、版本、缺证记录、治理覆盖和实物风险给软告警。核对原件后修正并重跑。体检不重写交付树。
+
+### 依赖与边界
+
+Python 3.9 以上，标准库处理行文本、JSON、CSV/TSV、静态 HTML 和 DOCX/XLSX。PDF 优先使用已有 PyMuPDF，回退 pypdf。没有解析器、加密、扫描无文本或权限受限时保留能取得的记录和补查条件。无需网络，无 OCR、私有账户或出版商版本访问。全文索引消耗内存。无版号用 unknown 和哈希。DOCX 不推算印刷页码，表格公式不重算。
+
+工单预提取、字段冲突、同族关联、优先级与差异标签均需核读。预览最多 32 对，完整差异可另查。引文存在、哈希一致仍需人工判断语义与适用范围。输入、解析器或管理规则有变化时重新建库和核验。部署见 [环境](environment/resources.yaml)，坐标、异常和恢复见 [复核规范](references/kb-qa-standards.md)，可在空白环境重放 [九文件示例](examples/minimal_example/example.md)。
 
 ## 好效果
 
-以下均为离线合成资料观测，可用同一批输入、同一权限对比检索模式。
+以下为本版离线合成试验观测。所有正式工单按实际输入处理，不预设文档数或答案。
 
-|场景|实际观察|
+|核查|实际观察|
 |---|---|
-|九份科研文件和七份控制、辅助文件|温度检索命中 3 条路径，按 SHA-256 为 2 份内容。两版差异同时标出温度、光照条件和结论翻转，副本对比无文本差异。|
-|别名与自命中|原词只出现在别名表时，扩展可经 ID 关联到原件。另一个只存在于工单中的查询词默认 0 命中，放开控制范围后可复查来源。|
-|长文与多格式|定位 PDF 第 2 页、文本第 12001 行和超过 20 万字符单行中的全角原词。无第三方包时完成 DOCX 段表定位。图像与空白页均标明无可提取文本。|
-|破坏性样本的只读检查|替换短引、错填页行、只引旧稿、删改恢复副本或目录均告警。缺必填项返回 1。体检前后对比交付树的路径、哈希和修改时间，均未变化。|
-|独立前向试用|另一位 Agent 在新工单中盘点 12 份输入，回答 4 问，重建 6 行目录并恢复 1 份逐字节相同的副本。回查 14 条引文和 7 条操作关联的 2 个文件。问题表中的候选仪器编号没有被当作答案。|
+|一次建库|独立试用盘点 15 件输入，其中科研资料 9 件。提取 5 问、2 个编号操作、4 个交付路径。发现同哈希镜像、同名异内容表、加密台账和清单缺件。预览同时定位阈值与结论变化。|
+|同输入检索对照|相同索引、正则和分页设置下，1 次批查与 5 次单查逐项比对，除批查附原 ID 外返回一致。正文命中行数为 3、2、1、0、0，对应不同哈希数为 2、2、1、0、0。|
+|交接与缺证|独立试用重开 10 行目录，校对 9 个实盘源哈希，缺件不填哈希。恢复副本与源逐字节一致。体检复核 8 条引文、8 个源路径和 2 件实物，未报错或告警。无裁决冲突、可读范围无依据和受限待核仍分别记录，整体为 partial。|
+|错误注入|控制文件误引、错页行或单元格、单位大小写变化、同问只引旧稿、漏管理行、同哈希重复计证、遗漏检索范围及源或目标字节变化均触发提示。缺必填等结构错误返回 1。体检前后交付文件字节和修改时间一致。|
 
-上述试验检查功能、定位与交接可复核性。尚无本版官方固定案例或基础 Agent 配对数据，不据此估计平台得分、排名或节时比例。
+这些对照只反映脚本行为和操作次数。没有本版平台固定案例或基础 Agent 配对评测数据，不据此推算得分、排名或节时比例。
