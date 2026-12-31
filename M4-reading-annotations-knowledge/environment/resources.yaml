@@ -1,19 +1,24 @@
 name: curate-reading-annotations
-version: "1.0"
+version: "2.0.0"
 language: zh-CN
 entrypoint: SKILL.md
 mount: /skills/weekly-skill
 runtime:
   python: "3.9+"
-  core: Python standard library
+  core: "Python standard library including csv, html.parser, json, zipfile and xml.etree"
   commands:
     - /skills/weekly-skill/scripts/extract_annotations.py
     - /skills/weekly-skill/scripts/verify_delivery.py
+  internal_modules:
+    - /skills/weekly-skill/scripts/document_formats.py
   network: false
   needs_credentials: false
+  reads:
+    extract_annotations: [/input, /app/work]
+    verify_delivery: [/input/case.json, /app/work, /app/output]
   writes:
-    extract_annotations: [/app/work]
-    verify_delivery: [/app/work]
+    extract_annotations: [/app/work/annotations_index.json]
+    verify_delivery: [/app/work/delivery_check.json]
     agent_deliverables: [/app/output]
   limits:
     model_requests: 64
@@ -24,11 +29,20 @@ pdf:
     - package: PyMuPDF
       import_order: [pymupdf, fitz]
       local_setup: "python -m pip install 'PyMuPDF>=1.24'"
+      source: https://pypi.org/project/PyMuPDF/
+      scope: "优先使用。按四边形与字符位置复核选文。"
     - package: pypdf
       local_setup: "python -m pip install 'pypdf>=4'"
+      source: https://pypi.org/project/pypdf/
+      scope: "回退解析，保留页文字及原生批注几何。不能核实选文时留空。"
   ocr: false
+yaml:
+  package: PyYAML
+  local_setup: "python -m pip install 'PyYAML>=6'"
+  source: https://pypi.org/project/PyYAML/
+  scope: "可选，读取嵌套 YAML 和 frontmatter。缺失时保留原文、简单键值和复查提示。"
 resources:
   - references/annotation-curation-guide.md
   - examples/minimal_example/example.md
   - SUBMISSION.md
-provenance: "脚本与指南自编，示例为合成脱敏资料；无外网、凭证或预制答案。"
+provenance: "脚本与指南自编，示例为合成材料。依赖安装命令仅供事先配置本地环境，评测时离线使用已有包。"

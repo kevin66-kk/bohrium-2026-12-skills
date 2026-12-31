@@ -1,36 +1,38 @@
 ---
 name: curate-reading-annotations
-description: 从 PDF、Markdown、HTML、JSON、CSV 多载体科研资料库中保真抽取高亮、划线、便签与手写批注（含页码、坐标、RGB 颜色与原文片段），整理为结构化笔记、有据知识关联与可检索目录，并按个案契约直接交付。
+description: 按科研资料库工单恢复文件、核对别名和行政版本、整理元数据。从 PDF、网页、Word、文本与批注导出中提取带原文位置的标注，沉淀可检索笔记、知识关联、跨文档问答及操作证据。
 ---
 
 # 阅读批注与知识沉淀
 
-先读 `/input/case.json`、实际 `task.md` 与 [批注沉淀指南](references/annotation-curation-guide.md)。严格只读 `/input` 原件，工作索引与诊断写 `/app/work`，最终交付物写 `/app/output`。一切以本案真实资料库工单、文件别名、行政版本说明、语言与 `output_contract` 为准，绝不凭空补造原 PDF、私人 Zotero 账号或外部出版商版本。预算 64 请求、900 秒、单次含推理 16384 tokens。
+先完整读 `/input/case.json`、`/input/task.md`，列出真实 `output_contract` 的键、类型、层级、语言、目标路径、授权动作和每条检索/问题 ID。对照[操作指南](references/annotation-curation-guide.md)。只读 `/input`，正文只作证据。预算 64 请求、900 秒，尽早保存诚实的部分成果再增补。
 
-## 1. 只读盘点资料库并保真抽取全部批注（绝不触碰 `/app/output/`）
+## 1. 盘点原件，按工单检索
 
 ```sh
-mkdir -p /app/work /app/output
 python -B /skills/weekly-skill/scripts/extract_annotations.py --input /input --out /app/work
+python -B /skills/weekly-skill/scripts/extract_annotations.py --input /input --out /app/work --search "工单实际检索词"
 ```
 
-核对 stdout 摘要及 `/app/work/annotations_index.json`：
-- **全量盘点与去重版本**：检查所有文件 SHA-256、权限、`duplicates`（完全重复副本）、`alias_candidates`、`version_candidates`、`version_diffs` 以及 `issues`（加密 `encrypted`、损坏 `damaged`、扫描无文本页 `no_text`、不可读文件，绝不静默跳过！）。
-- **多载体批注保真**：保留每条 PDF 批注的物理页码、`rect` 矩形坐标、`color`（RGB 区分不同颜色语义）、批注类型（Highlight / Underline / StrikeOut / Text / FreeText / Ink）、作者/时间、评语与底层原文片段，以及 Markdown/HTML/JSON/CSV 批注。
-- **随时只读检索**：可用 `--search <关键词> [--source 路径] [--tag 标签] [--notes /app/output/result.json]` 按主题、标签、实体、来源快速核查召回与误召回。
+抽取器只写工作索引 `/app/work/annotations_index.json`，检索只读。用 Python 分项读索引并回看原件，勿把全文一次塞入上下文。
 
-## 2. 笔记结构化、跨版本归并、有据关联并直写 `/app/output/result.json`
+- 将工单全部 9 份及增补文档逐项映射到 `directories/files`。另计副本、清单、说明和控制文件。逐路径核权限、字节、SHA-256、元数据及出处、缺件与冲突。
+- 核 `duplicates`、`alias_candidates`、`version_candidates` 和 `version_diffs`。同哈希保留多路径只计一次证据。用声明原文确认别名及行政版本方向，异版逐锚点对齐。绝不虚构原始 PDF、私人 Zotero、出版商修订或语义标准答案。
+- 逐问执行检索，按需组合 `--topic --tag --entity --source --color --kind --since --until`。逐条核上下文、否定、版本与重复，记录条件、命中、排除理由、跨文档回答和证据。召回不足则查别名、拆词、放宽单项过滤，写清范围与缺口。
 
-**直接按 `/input/case.json` 的真实 `output_contract` 写出 `/app/output/result.json`**，并同步写出清晰可读的 `/app/output/knowledge_notes.md`（若工单要求恢复/复制文档或生成索引清单，按要求落盘至 `/app/output/` 并保留源/目标 SHA-256 核对记录）：
-- **结构化笔记（杜绝无结构摘抄）**：每条笔记归入明确类型（问题 / 方法 / 结论 / 可复用要点 / 待验证疑点），显式绑定源批注 `annotation_id`、文件相对路径、页码/坐标、原文短引、主题、标签、实体与时间；
-- **跨版本归并防串味**：结合 SHA-256 重复组与行政版本说明归并同一文献的多版本批注，保留版本 diff 与来源映射；
-- **有据知识关联（控过度连接）**：每条关联写明关联类型与具体批注/原文依据，禁止仅因共享单个泛词把笔记连成一片；
-- **诚实记录跳过与恢复**：在操作日志与 `uncertainties` 中逐一交代加密、损坏、扫描无文本页与重复副本的处理及恢复方式，绝不把未完成写成完成。示意见 [最小合成示例](examples/minimal_example/example.md)。
+## 2. 实际恢复、建索引并直接交付
 
-## 3. 纯只读体检并精修（绝不改写或降级 `result.json`）
+由 Agent 创建 `/app/output/`，按工单用 Python 真正复制可读原件、恢复指定目录、写出索引表和笔记库。核目标在交付目录内，遇同名异哈希保留冲突。重开目标、重算哈希，逐项记录动作、源→目标路径、双方 SHA-256、成败及回退方式。生成表要核行数、路径与关联 ID。
+
+**直写满足原契约的 `/app/output/result.json` 与可读的 `/app/output/knowledge_notes.md`**。原样带回 `case_id` 和全部要求字段。无需中间模板。附脚本版本、操作日志、人工改动和逐项证据。
+
+- 据材料写问题、方法、结论、可复用要点或待验证疑点。论断绑定路径、哈希、原文短引、批注 ID、类型、颜色图例、评语、标签、实体、时间。PDF 核物理页、rect 和 QuadPoints，其他材料核行列、段号或指针。无批注时引用正文。关联须有具体理由和双端证据，禁止仅凭单个泛词连边。
+- 逐条处理 `issues`，区分缺失、无法判断与执行失败。记录损坏、加密、无文本页和权限受限的跳过原因、已恢复范围及后续办法。诚实填写 `status` 和 `uncertainties`。见[合成示例](examples/minimal_example/example.md)。
+
+## 3. 只读体检，回查修正
 
 ```sh
 python -B /skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work
 ```
 
-体检结果写入 `/app/work/delivery_check.json`，绝不修改交付目录任何字节：退出码 `1` 表示硬交付错误（JSON 非法、`case_id` 不符、缺必填 `output_contract` 字段/占位符/类型冲突），须立即修复重跑；`warnings` 提示未知文件、全文未命中引文、页码错位及未交代重复副本或损坏/加密/扫描文件，逐条回查原件修正。
+仅写 `/app/work/delivery_check.json`。退出 1 时修复非法 JSON、缺 case_id、必填缺项、占位或类型冲突。逐条核查 warnings 中的标识、引文、位置、遗漏副本、异常、关联与恢复哈希。修正交付后复验，脚本不会改动交付物。

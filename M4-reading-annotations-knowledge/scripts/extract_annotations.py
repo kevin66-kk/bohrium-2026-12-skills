@@ -11,14 +11,16 @@ import sys
 import tempfile
 import unicodedata
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+from document_formats import extract_bib, extract_docx
 from verify_delivery import contract_fields
 
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 INDEX = "annotations_index.json"
 CONTROL = {"case.json", "task.md", "environment/resources.yaml"}
 
@@ -73,6 +75,11 @@ def color_rgb(value):
     s = norm(value).strip()
     s = {"yellow": "#ffff00", "red": "#ff0000", "blue": "#0000ff",
          "green": "#008000", "black": "#000000", "white": "#ffffff"}.get(s, s)
+    s = {"黄": "yellow", "黄色": "yellow", "红色": "red", "蓝色": "blue",
+         "绿色": "green", "橙色": "#ffa500", "orange": "#ffa500", "purple": "#800080",
+         "pink": "#ffc0cb", "cyan": "#00ffff", "magenta": "#ff00ff"}.get(s, s)
+    if s in {"yellow", "red", "blue", "green"}:
+        return color_rgb(s)
     if re.fullmatch(r"#[0-9a-f]{3}", s):
         s = "#" + "".join(c * 2 for c in s[1:])
     if re.fullmatch(r"#[0-9a-f]{6}", s):
@@ -85,14 +92,33 @@ def color_rgb(value):
 META = set(("id itemid key documentid docid title author authors creator creators date year "
             "modified created updated time timestamp published language publisher journal "
             "doi isbn issn url source sourceurl path filename file tags keywords entities "
-            "topic subjects collection project version revision alias aliases status "
+            "topic topics entity subject subjects collection project version revision alias aliases status abstract "
+            "tag canonical canonicalpath relativepath filepath sourcefile originalname controlledtags "
+            "文档 文档编号 文件名 文件路径 规范名 材料编号 受控标签 关键词 摘要 "
             "标题 作者 题名 来源 日期 时间 年份 版本 别名 标签 主题 实体 项目").split())
-ALIAS = re.compile(r"alias|canonical|alternate.?name|same.?as|duplicate.?of|别名|别称|规范名|同名", re.I)
-VER = re.compile(r"version|revision|supersed|replac(?:ed|es)|previous|current|prior.?file|"
-                 r"old.?file|new.?file|版本|修订|旧版|新版|替换|前版|后版|变更", re.I)
-MARK = re.compile(r"==(?!=)(.+?)==|(?P<note>\[\s*(?:note|comment|annotation|批注|注释|笔记)\s*\]\s*[:：]?\s*)(?P<body>.+)", re.I)
-COMMENT = "comment comments note notes annotationcomment body 批注 评语 笔记 注释"
+ALIAS = re.compile(r"alias|canonical|alternate.?name|same.?as|duplicate.?of|别名|别称|规范名|同名|原文件名", re.I)
+VER = re.compile(r"version|revision|administrative|supersed|replac(?:ed|es)|previous|current|prior.?file|"
+                 r"old.?file|new.?file|行政说明|版本|修订|旧版|新版|替换|前版|后版|变更", re.I)
+MARK = re.compile(r"==(?!=)(.+?)==|(?P<note>(?:\[\s*(?:note|comment|annotation|批注|注释|笔记)\s*\]\s*[:：]?"
+                  r"|^\s*(?:note|comment|annotation|批注|注释|笔记)\s*[:：])\s*)(?P<body>.+)", re.I)
+COMMENT = "comment comments note notes annotationcomment annotationbody 批注 评语 笔记 注释"
 QUOTE = "quote quotation exact highlight highlightedtext annotationtext excerpt selectedtext selection 原文 高亮 摘录"
+SEARCH_FIELDS = {
+    "tags": "tags tag controlledtags keywords 标签 受控标签 关键词",
+    "entities": "entities entity 实体",
+    "topic": "topic topics subject subjects 主题",
+    "time": "created dateadded date time timestamp 创建时间 日期 时间 modified datemodified updated 修改时间",
+}
+
+
+def facets(obj):
+    d = {key(k): v for k, v in obj.items()}
+    result = {}
+    for field, names in SEARCH_FIELDS.items():
+        value = first(d, names)
+        if value is not None:
+            result[field] = tags(value) if field == "tags" else value
+    return result
 
 
 def add_metadata(record, field, value):
@@ -139,6 +165,7 @@ class Clip(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.record, self.emit = record, emit
         self.parts, self.opened, self.ignored = [], [], []
+        self.visible_lines = {}
 
     def handle_starttag(self, tag, attrs):
         if tag in self.skip:
@@ -148,6 +175,10 @@ class Clip(HTMLParser):
         a = {k: v or "" for k, v in attrs}
         if tag in self.breaks:
             self.parts.append("\n")
+            line = self.getpos()[0]
+            self.visible_lines[line] = self.visible_lines.get(line, "") + " "
+            for item in self.opened:
+                item[-1].append("\n")
         if tag == "meta":
             add_metadata(self.record, a.get("name") or a.get("property") or "meta", a.get("content"))
         if tag == "link" and a.get("rel") == "canonical":
@@ -172,10 +203,25 @@ class Clip(HTMLParser):
         if self.ignored:
             return
         self.parts.append(data)
+        for i, part in enumerate(data.split("\n"), self.getpos()[0]):
+            self.visible_lines[i] = self.visible_lines.get(i, "") + part
         for item in self.opened:
             item[-1].append(data)
-        if not self.opened and ("==" in data or "[" in data or ">" in data):
-            marked_lines(data, self.emit, self.getpos()[0], {"html_offset": self.getpos()[1]})
+        if self.record.get("extension") in {".htm", ".html", ".xhtml"} and not self.opened:
+            if "==" in data or "[" in data or ">" in data:
+                line, col = self.getpos()
+                def located(**attrs):
+                    if attrs["line"] == line:
+                        attrs["column"] += col
+                    self.emit(**attrs)
+                marked_lines(data, located, line)
+
+    def handle_comment(self, data):
+        if self.ignored or not data.strip():
+            return
+        line, col = self.getpos()
+        self.emit(type="Comment", line=line, column=col+1, end_line=line+data.count("\n"),
+                  comment=data.strip(), html_tag="!--")
 
     def handle_endtag(self, tag):
         if self.ignored:
@@ -193,11 +239,12 @@ class Clip(HTMLParser):
                 add_metadata(self.record, "title", body)
             elif kind:
                 note = a.get("data-note") or a.get("data-comment") or a.get("data-annotation") or ""
-                self.emit(type=kind, line=line, column=col+1, html_tag=tag, attributes=a,
+                self.emit(type=kind, line=line, end_line=self.getpos()[0], column=col+1, html_tag=tag, attributes=a,
                           quote="" if kind == "Note" and not note else body,
                           comment=note or (body if kind == "Note" else ""),
                           color=color_rgb(color), raw_color=color, author=a.get("data-author"),
-                          created=a.get("datetime") or a.get("data-time"), tags=tags(a.get("data-tags")))
+                          created=a.get("datetime") or a.get("data-time"), tags=tags(a.get("data-tags")),
+                          topic=a.get("data-topic"), entities=a.get("data-entities") or a.get("data-entity"))
             return
 
 
@@ -205,38 +252,104 @@ def pointer(s):
     return str(s).replace("~", "~0").replace("/", "~1")
 
 
-def structured(obj, record, emit, hint, location="", row=None, in_notes=False):
+def json_locations(text, data):
+    """Walk JSON tokens alongside the parsed tree, keeping physical source positions."""
+    tokens = iter(re.finditer(r'"(?:[^"\\]|\\.)*"|[\[\]{}]|[^,\s:\[\]{}"]+', text))
+    pos, line, locations = 0, 1, {}
+
+    def take():
+        nonlocal pos, line
+        match = next(tokens)
+        line += text.count("\n", pos, match.start())
+        pos = match.start()
+        return line, pos - text.rfind("\n", 0, pos)
+
+    def visit(value, path):
+        begin, col = take()
+        if isinstance(value, (dict, list)):
+            for k, child in (value.items() if isinstance(value, dict) else enumerate(value)):
+                if isinstance(value, dict):
+                    take()
+                visit(child, path + "/" + pointer(k))
+            take()
+        locations[path] = dict(line=begin, column=col, end_line=line)
+
+    visit(data, "")
+    return locations
+
+
+def yaml_data(text, offset):
+    """Read scalar values literally. Never construct application objects from YAML."""
+    import yaml
+    root = yaml.compose(text, Loader=yaml.BaseLoader)
+    locations, seen = {}, set()
+
+    def visit(node, path):
+        if id(node) in seen:
+            raise ValueError("YAML anchors require separate review")
+        seen.add(id(node))
+        begin = offset + node.start_mark.line + 1
+        end = offset + node.end_mark.line + int(node.end_mark.column > 0)
+        locations[path] = dict(line=begin, end_line=max(begin, end), column=node.start_mark.column+1)
+        if node.id == "mapping":
+            return {k.value: visit(v, path+"/"+pointer(k.value)) for k, v in node.value}
+        if node.id == "sequence":
+            return [visit(v, path+"/"+str(i)) for i, v in enumerate(node.value)]
+        return node.value
+
+    return visit(root, "") if root else {}, locations, yaml.__version__
+
+
+def structured(obj, record, emit, hint, location="", row=None, in_notes=False,
+               positions=None, inherited=None, section=""):
+    positions = positions or {}
+    loc = {"pointer": location, **positions.get(location, {})}
+    if row:
+        loc.update(row)
+    control = record["role"] == "control"
     if isinstance(obj, list):
         for i, child in enumerate(obj):
-            structured(child, record, emit, hint, location+"/"+str(i), row, in_notes)
+            structured(child, record, emit, hint, location+"/"+str(i), row, in_notes,
+                       positions, inherited, section)
         return
-    loc = {"pointer": location} if row is None else {"row": row}
     if not isinstance(obj, dict):
-        if isinstance(obj, str):
+        if isinstance(obj, str) and not control:
             if in_notes:
-                emit(type="Note", comment=obj, **loc)
-            else:
-                marked_lines(obj, emit, extra=loc)
+                if in_notes == "highlights":
+                    emit(type="Highlight", quote=obj, **(inherited or {}), **loc)
+                else:
+                    emit(type="Note", comment=obj, **(inherited or {}), **loc)
+            elif "==" in obj or "[" in obj or obj.startswith("> "):
+                # Inner line/column are in a decoded string, not in the source file.
+                def located(**mark):
+                    mark["value_line"] = mark.pop("line")
+                    mark["value_column"] = mark.pop("column")
+                    emit(**mark, **loc)
+                marked_lines(obj, located)
         return
     d = {key(k): v for k, v in obj.items()}
     flat = {k: v for k, v in obj.items() if not isinstance(v, dict) and
             (not isinstance(v, list) or not any(isinstance(x, (list, dict)) for x in v))}
     fields = " ".join(str(k) for k in flat)
-    if ALIAS.search(fields) or VER.search(fields):
-        hint(fields, flat, loc)
+    if flat and (not control or section or location):
+        hint(fields + " " + section + " " + Path(record["path"]).stem, flat, loc)
     md = {k: v for k, v in flat.items() if key(k) in META}
-    if md:
-        record.setdefault("metadata_records", []).append({**loc, "fields": md})
-    if not location and row is None:
+    if (not location and row is None) or location in {"/metadata", "/meta"}:
         for k, v in md.items():
             add_metadata(record, k, v)
+    attrs = {**(inherited or {}), **facets(obj)}
     kind = first(d, "annotationtype subtype type kind 类型")
-    quote = first(d, QUOTE)
-    note = first(d, COMMENT)
-    explicit = re.search(r"highlight|underline|strikeout|freetext|ink\b|sticky|^text$|note|高亮|划线|便签", as_text(kind), re.I)
+    quote, note = first(d, QUOTE), first(d, COMMENT)
+    explicit = re.fullmatch(r"highlight|underline|strikeout|freetext|ink|sticky|text|note|comment|"
+                            r"annotation|blockquote|高亮|划线|便签|笔记|批注", as_text(kind), re.I)
     annotated = in_notes or explicit or quote is not None or note is not None
-    if annotated:
-        body = first(d, "text content value annotation 文本 内容")
+    if row and "columns" in record and not annotated:
+        md = flat
+    if md and not control:
+        scope = "annotation" if annotated else "record"
+        record.setdefault("metadata_records", []).append({**loc, "scope": scope, "fields": md})
+    if annotated and not control:
+        body = first(d, "text content value annotation body 文本 内容")
         if body and not (quote or note) and (in_notes or explicit):
             if re.search("highlight|underline|strikeout|高亮|划线", as_text(kind), re.I):
                 quote = body
@@ -249,24 +362,28 @@ def structured(obj, record, emit, hint, location="", row=None, in_notes=False):
             emit(type=as_text(kind or ("Highlight" if first(d, "highlight 高亮") else "Annotation")),
                  quote=quote if isinstance(quote, str) else "", comment=note if isinstance(note, str) else "",
                  author=first(d, "author creator user annotationauthorname 作者"), color=color_rgb(color),
-                 raw_color=color, tags=tags(first(d, "tags tag keywords 标签")),
-                 created=first(d, "created dateadded date time timestamp 创建时间 日期"),
+                 raw_color=color, created=first(d, "created dateadded date time timestamp 创建时间 日期"),
                  modified=first(d, "modified datemodified updated 修改时间"),
-                 reported_page=first(d, "page pagenumber pagelabel pageindex 页码"),
+                 reported_page=first(d, "page pagenumber pagelabel pageindex annotationpagelabel 页码"),
                  reported_rect=first(d, "rect position annotationposition coordinates 坐标"),
                  reported_source=first(d, "source file path document 文献 来源"),
-                 original_id=first(d, "id key annotationid"), fields=flat, **loc)
+                 original_id=first(d, "id key annotationid"), fields=flat, **attrs, **loc)
     for k, val in obj.items():
         k1 = key(k)
         child = location + "/" + pointer(k)
-        if record["path"] == "case.json" and k1 in {"outputcontract", "instructions", "task", "questions", "queries", "searches"}:
-            continue
-        if isinstance(val, dict) and (ALIAS.search(k) or VER.search(k)):
-            hint(k, {k: val}, {"pointer": child})
+        if control:
+            if k1 in {"questions", "queries", "searches", "检索", "问题"}:
+                record.setdefault("requests", []).append({"pointer": child, "value": val})
+            if k1 in {"outputcontract", "instructions", "task", "questions", "queries", "searches"}:
+                continue
+        signal = ALIAS.search(k) or VER.search(k)
+        if signal and ((control and not location and not isinstance(val, list)) or isinstance(val, dict)):
+            hint(k, {k: val}, {"pointer": child, **positions.get(child, {})})
         is_notes = k1 in {"annotations", "notes", "comments", "highlights", "annotation", "批注", "摘录", "笔记"}
         if isinstance(val, (dict, list)) or (isinstance(val, str) and
-                (("==" in val or "[" in val or val.startswith("> ")) or (is_notes and not annotated))):
-            structured(val, record, emit, hint, child, row, is_notes)
+                ("==" in val or "[" in val or val.startswith("> ") or (is_notes and not annotated))):
+            structured(val, record, emit, hint, child, row, k1 if is_notes else False, positions,
+                       attrs, k if signal else section)
 
 
 def read_text(path):
@@ -281,53 +398,112 @@ def read_text(path):
         return data.decode("gb18030"), "gb18030 (inferred)"
 
 
-def extract_text(path, record, emit, hint):
+def plain_fields(text, record, hint, offset=0):
+    stem = Path(record["path"]).stem
+    for n, raw in enumerate(text.splitlines(), offset+1):
+        match = re.match(r"^\s*[-*]*\s*([^:=：]{1,48})\s*[:=：]\s*(.+)", raw)
+        if match and key(match[1]) in META:
+            value = match[2].strip().strip("'\"")
+            if value.startswith("[") and value.endswith("]"):
+                value = [v.strip(" '\"") for v in value[1:-1].split(",")]
+            add_metadata(record, match[1], value)
+            record.setdefault("metadata_records", []).append(dict(line=n, fields={match[1]: value}))
+        if raw.startswith("# ") and not record["metadata"].get("title"):
+            add_metadata(record, "heading", raw[2:].strip())
+        if raw.strip():
+            hint(stem + " " + raw, raw, {"line": n})
+
+
+def extract_text(path, record, emit, hint, issue):
     text, encoding = read_text(path)
     record.update(text=text, encoding=encoding, backend="stdlib")
+    # Physical lines use CRLF, CR or LF. Keep the original source string unchanged.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     ext = path.suffix.lower()
     if ext in {".json", ".jsonl", ".ndjson"}:
         if ext == ".json":
             data = json.loads(text)
-            structured(data, record, emit, hint)
+            structured(data, record, emit, hint, positions=json_locations(text, data))
             if "\\u" in text:
                 record["decoded_text"] = as_text(data)
             if record["path"] == "case.json":
                 return data
         else:
-            for n, raw in enumerate(text.splitlines(), 1):
+            for n, raw in enumerate(text.split("\n"), 1):
                 if raw.strip():
-                    structured(json.loads(raw), record, emit, hint, row=n)
-    elif ext in {".csv", ".tsv"}:
+                    try:
+                        structured(json.loads(raw), record, emit, hint, row={"row": n, "line": n})
+                    except ValueError as e:
+                        record["status"] = "partial"
+                        issue("parse_error", f"Line {n}: {e}", "Check the indicated JSON line.")
+        return
+    if record["role"] == "control":
+        return
+    if ext in {".csv", ".tsv"}:
         try:
             sep = csv.Sniffer().sniff(text[:8192], delimiters=",;\t|").delimiter
         except csv.Error:
             sep = "\t" if ext == ".tsv" else ","
-        rows = csv.DictReader(io.StringIO(text, newline=""), delimiter=sep)
-        for n, obj in enumerate(rows, 2):
-            if None in obj:
-                obj["unmapped_values"] = obj.pop(None)
-            structured(obj, record, emit, hint, row=n)
-    elif ext in {".html", ".htm", ".xhtml"} or re.search(r"(?i)^\s*<(?:!doctype html|html\b)", text):
+        rows = csv.reader(io.StringIO(text, newline=""), delimiter=sep)
+        header = next(rows, [])
+        record["columns"] = header
+        if len(set(header)) != len(header):
+            record["status"] = "partial"
+            issue("column_conflict", "Duplicate column names.", "Check the full row against its header.")
+        previous = rows.line_num
+        for n, values in enumerate(rows, 2):
+            row = dict(row=n, line=previous+1, end_line=rows.line_num)
+            previous = rows.line_num
+            if values:
+                obj = dict(zip(header, values))
+                if len(values) > len(header):
+                    obj["unmapped_values"] = values[len(header):]
+                structured(obj, record, emit, hint, row=row)
+        return
+    if ext == ".bib":
+        extract_bib(text, record)
+        for r in record["metadata_records"]:
+            hint(" ".join(r["fields"]), r["fields"], {"line": r["line"]})
+        return
+
+    html = ext in {".html", ".htm", ".xhtml"} or re.search(r"(?i)^\s*<(?:!doctype html|html\b)", text)
+    yaml_file = ext in {".yaml", ".yml"}
+    front = None if html or yaml_file else re.match(r"^---[ \t]*\n(.*?)(?:^---|^\.\.\.)[ \t]*(?:\n|$)", text, re.M | re.S)
+    if yaml_file or front:
+        header, offset = (text, 0) if yaml_file else (front[1], 1)
+        try:
+            data, loc, version = yaml_data(header, offset)
+            record.update(backend="PyYAML+stdlib", backend_version=version)
+            structured(data, record, emit, hint, positions=loc)
+        except Exception as exc:
+            record["status"] = "partial"
+            issue("yaml_fallback", str(exc), "Check nested YAML and lists with a trusted YAML reader.")
+            plain_fields(header, record, hint, offset)
+        if yaml_file:
+            return
+        text = "\n" * text[:front.end()].count("\n") + text[front.end():]
+    if not html:
+        marked_lines(text, emit)
+        # Mask code before scanning inline HTML or administrative notes.
+        masked, fence = [], None
+        for line in text.split("\n"):
+            m = re.match(r"^\s*(`{3}|~{3})", line)
+            if m:
+                fence = None if fence == m[1] else fence or m[1]
+            masked.append("" if m or fence else line)
+        text = "\n".join(masked)
+        plain_fields(text, record, hint)
+    if html or re.search(r"(?i)<(?:!--|mark\b|blockquote\b|u\b|span\b|del\b|q\b|ins\b|s\b)", text):
         parser = Clip(record, emit)
         parser.feed(text)
         parser.close()
         while parser.opened:
             parser.ignored.clear()
             parser.handle_endtag(parser.opened[-1][0])
-        record["text"] = "".join(parser.parts)
-    else:
-        if record["path"] not in CONTROL:
-            marked_lines(text, emit)
-        for n, raw in enumerate(text.splitlines(), 1):
-            match = re.match(r"^\s*[-*]*\s*([^:=：]{1,32})\s*[:=：]\s*(.+)", raw)
-            if match and key(match[1]) in META:
-                add_metadata(record, match[1], match[2].strip())
-            if raw.startswith("# ") and not record["metadata"].get("title"):
-                add_metadata(record, "heading", raw[2:].strip())
-            if record["path"] not in CONTROL and (ALIAS.search(raw) or VER.search(raw)):
-                hint(raw, raw, {"line": n})
-            elif n <= 100 and raw.strip() and (ALIAS.search(path.stem) or VER.search(path.stem)):
-                hint(path.stem, raw, {"line": n})
+        if html:
+            record["raw_text"] = record["text"]
+            record["text"] = "".join(parser.parts)
+            record["visible_lines"] = parser.visible_lines
 
 
 def permissions(path, info):
@@ -392,6 +568,8 @@ def inspect_file(path, ref, index):
                     page=None, rect=None, color=None, author=None, created=None, modified=None,
                     quote="", comment="", tags=[])
         data.update(fields)
+        if data.get("line"):
+            data.setdefault("end_line", data["line"])
         index["annotations"].append(data)
         record["annotation_ids"].append(uid)
 
@@ -409,8 +587,10 @@ def inspect_file(path, ref, index):
         record["sha256"] = file_hash(path)
         if ext == ".pdf":
             extract_pdf(path, record, emit, issue)
+        elif ext == ".docx":
+            extract_docx(path, record, emit, issue)
         elif ext in TEXT_EXT:
-            case = extract_text(path, record, emit, hint)
+            case = extract_text(path, record, emit, hint, issue)
             if ref == "case.json" and isinstance(case, dict):
                 index["case_id"] = case.get("case_id")
                 index["output_contract"] = case.get("output_contract")
@@ -418,6 +598,9 @@ def inspect_file(path, ref, index):
         else:
             record["status"] = "unsupported"
             issue("unsupported", f"Inventory only: {ext}", "Use an authorized native reader or export.")
+        if "pages" not in record:
+            raw = record.get("raw_text", record["text"])
+            record["line_offsets"] = [0] + [m.end() for m in re.finditer(r"\r\n?|\n", raw)]
         if path.stat().st_mtime_ns != info.st_mtime_ns:
             record["status"] = "partial"
             issue("source_changed", "Modified during extraction.", "Re-hash and re-extract a stable copy.")
@@ -429,7 +612,7 @@ def inspect_file(path, ref, index):
         issue("parse_error", f"{type(e).__name__}: {e}", "Inspect encoding and format, then retry this source.")
 
 
-REV_SUFFIX = re.compile(r"(?:[ _.-]*(?:v(?:er(?:sion)?)?|rev(?:ision)?|r)[ _.-]*\d+(?:\.\d+)*"
+REV_SUFFIX = re.compile(r"(?:[ _.-]*(?:v(?:er(?:sion)?)?|rev(?:ision)?|(?<!\w)r|(?<=_)r)[ _.-]*\d+(?:\.\d+)*"
                         r"|[ _.-]+(?:old|new|latest|draft|final|revised|current|20\d\d[-_]\d\d[-_]\d\d)"
                         r"|[ _.-]*(?:旧版|新版|初稿|终稿|修订版|第\d+版))$", re.I)
 
@@ -464,16 +647,43 @@ def compare_pair(left, right, by_id):
     return diff
 
 
+COPY_SUFFIX = re.compile(r"(?:[ _.-]*(?:copy|duplicate|alias|副本|拷贝)(?:[ _.-]*\d+)?|[ _.-]*\(\d+\))$", re.I)
+TARGET_FIELDS = ("canonical canonicalpath canonicalfile canonicalfilename originalpath target targetpath "
+                 "relativepath filepath sourcepath sourcefile filename path file 规范名 文件路径 文件名 文档")
+
+
+def alias_pairs(value):
+    if isinstance(value, str):
+        pair = re.split(r"\s*(?:->|=>|→|\t)\s*", value.strip(), maxsplit=1)
+        if len(pair) == 2:
+            yield tuple(pair)
+    elif isinstance(value, dict):
+        d = {key(k): v for k, v in value.items()}
+        aliases = first(d, "alias aliases aliasname alternatefilename originalname 别名 别称 原文件名")
+        dest = first(d, TARGET_FIELDS)
+        if isinstance(aliases, dict):
+            yield from aliases.items()
+        elif not aliases and not dest and all(isinstance(v, str) for v in value.values()):
+            for name, path in value.items():
+                if key(name) not in META and Path(path).suffix:
+                    yield name, path
+        elif isinstance(dest, str):
+            for name in aliases if isinstance(aliases, list) else [aliases]:
+                if isinstance(name, str):
+                    yield name, dest
+
+
 def relate(index):
     files = {r["path"]: r for r in index["files"] if r["sha256"]}
     anns = {a["id"]: a for a in index["annotations"]}
-    hashes, names, identifiers, bases = (defaultdict(list) for _ in range(4))
+    hashes, names, identifiers, bases, copies = (defaultdict(list) for _ in range(5))
     for ref, row in files.items():
         hashes[row["sha256"]].append(ref)
         if ref in CONTROL:
             continue
         names[Path(ref).name].append(ref)
         stem = norm(Path(ref).stem)
+        copies[COPY_SUFFIX.sub("", stem), Path(ref).suffix.lower()].append(ref)
         base = REV_SUFFIX.sub("", stem).strip(" _.-")
         if base:
             bases[base].append(ref)
@@ -492,11 +702,89 @@ def relate(index):
     for base, refs in bases.items():
         if len(refs) > 1 and any(REV_SUFFIX.search(Path(r).stem) for r in refs):
             index["version_candidates"].append(dict(paths=refs, basis="filename", evidence=base))
+    for refs in copies.values():
+        if len(refs) > 1 and len({files[p]["sha256"] for p in refs}) > 1:
+            index["alias_candidates"].append(dict(paths=refs, basis="filename"))
+
+    def resolve(path):
+        if not isinstance(path, str):
+            return []
+        path = re.sub(r"^(?:/input/|\./)", "", path.strip().replace("\\", "/"))
+        if path in files and path not in CONTROL:
+            return [path]
+        return names.get(path, [])
+
+    def mentioned(body):
+        body = as_text(body).replace("\\\\", "/")
+        for p in files:
+            if p in CONTROL:
+                continue
+            filename = Path(p).name
+            for name in [p] + ([filename] if len(names[filename]) == 1 else []):
+                if re.search(r"(?<![\w./-])(?:/input/|\./)?" + re.escape(name) + r"(?![\w/-])", body):
+                    yield p
+                    break
+
+    mapped, unresolved = defaultdict(set), set()
     for row in index["alias_candidates"] + index["version_candidates"]:
-        if row["basis"] == "record":
-            body = as_text(row["evidence"]).replace("\\\\", "/")
-            row["paths"] = [p for p in files if p not in CONTROL and
-                            (p in body or (len(names[Path(p).name]) == 1 and Path(p).name in body))]
+        if row["basis"] != "record":
+            continue
+        row["paths"] = list(mentioned(row["evidence"]))
+        if len(row["paths"]) != 2 and isinstance(row["evidence"], dict):
+            target = first({key(k): v for k, v in row["evidence"].items()}, TARGET_FIELDS)
+            if len(resolve(target)) == 1:
+                row["paths"] = sorted(set(row["paths"] + resolve(target)))
+    for row in index["alias_candidates"]:
+        for name, dest in alias_pairs(row.get("evidence")):
+            paths = resolve(dest)
+            if name and isinstance(dest, str):
+                row.setdefault("declarations", []).append(dict(alias=name, target=dest, paths=paths))
+                mapped[name].update(paths)
+                if not paths:
+                    unresolved.add(name)
+    index["alias_lookup"] = {name: sorted(paths) for name, paths in mapped.items()}
+    index["alias_conflicts"] = sorted(name for name, paths in mapped.items()
+                                      if len(paths) != 1 or name in unresolved or
+                                      (name in files and name not in paths))
+
+    for row in index["version_candidates"]:
+        if row["basis"] != "record":
+            continue
+        # A mention suggests scope, not lineage. Never compare two different
+        # papers solely because they are named in the same administrative note.
+        body = as_text(row["evidence"])
+        mentions = {alias: paths for alias, paths in index["alias_lookup"].items()
+                    if re.search(r"(?<![a-zA-Z0-9_])"+re.escape(alias)+r"(?![a-zA-Z0-9_])", body)}
+        if mentions:
+            row["alias_mentions"] = mentions
+
+    # Link only rows naming one physical file. Never pool all tags from a catalogue.
+    for ref, f in files.items():
+        if ref in CONTROL:
+            continue
+        for obj in f.get("metadata_records", []):
+            if obj.get("scope") == "annotation":
+                continue
+            d = {key(k): v for k, v in obj["fields"].items()}
+            matches = resolve(first(d, TARGET_FIELDS))
+            if len(matches) == 1 and matches[0] != ref:
+                files[matches[0]].setdefault("metadata_links", []).append(dict(source=ref, **obj))
+
+    for a in index["annotations"]:
+        f = files.get(a["path"])
+        if not f:
+            continue
+        for field, value in facets(f["metadata"]).items():
+            if not a.get(field) and not (field == "time" and (a.get("created") or a.get("modified"))):
+                a[field] = value
+                a.setdefault("inherited_fields", []).append(field)
+        if a.get("line") and not a.get("context") and "pointer" not in a:
+            raw = f.get("raw_text", f["text"])
+            offsets = f.get("line_offsets", [])
+            start, end = a["line"]-1, a["end_line"]
+            if 0 <= start < len(offsets):
+                a["context"] = raw[offsets[start]:offsets[end] if end < len(offsets) else None].rstrip("\r\n")
+
     compared = set()
     for row in index["version_candidates"]:
         # Long catalogues mentioning many documents are not pairwise relationships.
@@ -513,7 +801,8 @@ def relate(index):
 def build(root):
     index = dict(version=VERSION, python=sys.version.split()[0], root=str(root),
                  scripts={p.name: file_hash(p) for p in
-                          (Path(__file__), Path(__file__).with_name("verify_delivery.py"))},
+                          (Path(__file__), Path(__file__).with_name("verify_delivery.py"),
+                           Path(__file__).with_name("document_formats.py"))},
                  case_id=None, output_contract=None, required_fields=[], directories=[], files=[],
                  annotations=[], duplicates=[], alias_candidates=[], version_candidates=[],
                  version_diffs=[], issues=[])
@@ -523,6 +812,13 @@ def build(root):
         add_issue(index, "case.json", "missing_contract", "Missing case_id or output_contract.",
                   "Check the original work order. Do not invent missing keys.")
     relate(index)
+    index["summary"] = dict(
+        files=len(index["files"]), directories=len(index["directories"]),
+        input_files=sum(f["role"] == "input" for f in index["files"]),
+        unique_input_hashes=len({f["sha256"] for f in index["files"] if f["role"] == "input" and f["sha256"]}),
+        annotations=len(index["annotations"]), duplicates=len(index["duplicates"]),
+        alias_candidates=len(index["alias_candidates"]), version_candidates=len(index["version_candidates"]),
+        issues=len(index["issues"]), issue_counts=dict(Counter(i["code"] for i in index["issues"])))
     return index
 
 def pdf_rgb(colors):
@@ -628,6 +924,7 @@ def pdf_mupdf_page(page, lib, row, emit, warn):
                 warn("unanchored", f"{kind} xref {a.xref} lacks a complete text selection.",
                      "Reopen each quad. Do not substitute a nearby line.", n)
             emit(type=kind, page=n, rect=list(rect), vertices=points, color=pdf_rgb(colors),
+                 quad_points=points if selected else [],
                  raw_colors=colors, opacity=a.opacity, flags=a.flags, xref=a.xref,
                  source_id=info.get("id"), author=info.get("title"), subject=info.get("subject"),
                  created=info.get("creationDate"), modified=info.get("modDate"),
@@ -665,6 +962,7 @@ def pdf_pypdf_page(page, row, emit, warn):
             if "/InkList" in a:
                 points = [pairs(list(map(float, line))) for line in a["/InkList"]]
             emit(type=kind, page=n, rect=numbers("/Rect"), vertices=points,
+                 quad_points=pairs(numbers("/QuadPoints")),
                  color=pdf_rgb(colors), raw_colors=colors, xref=getattr(ref, "idnum", None),
                  source_id=get("/NM"), author=get("/T"), subject=get("/Subj"),
                  created=get("/CreationDate"), modified=get("/M"), comment=get("/Contents"),
@@ -745,54 +1043,189 @@ def extract_pdf(path, record, emit, issue):
              "Install a PDF reader." if unavailable else "Check file integrity and restore a readable copy.")
 
 
-def search_index(index, query, notes_path=None, source=None, tag=None, topic=None, entity=None, kind=None):
-    q = norm(query).strip()
-    src_f = source.replace("\\", "/") if source else None
-    tag_f = norm(tag).strip() if tag else None
-    top_f = norm(topic).strip() if topic else None
-    ent_f = norm(entity).strip() if entity else None
-    kind_f = norm(kind).strip() if kind else None
-    hits = []
-    if notes_path is not None:
-        raw = json.loads(Path(notes_path).read_text(encoding="utf-8-sig"))
-        note_list = raw.get("notes", raw) if isinstance(raw, dict) else raw
-        if isinstance(note_list, list):
-            for n in note_list:
-                if not isinstance(n, dict):
-                    continue
-                if src_f and n.get("path") != src_f and src_f not in as_text(n.get("source")):
-                    continue
-                if tag_f and not any(tag_f == norm(t).strip() for t in (n.get("tags") or [])):
-                    continue
-                if top_f and top_f not in norm(n.get("topic", "")):
-                    continue
-                if ent_f and not any(ent_f in norm(e) for e in (n.get("entities") or [])):
-                    continue
-                if kind_f and kind_f != norm(n.get("kind", "")).strip():
-                    continue
-                blob = norm(json.dumps(n, ensure_ascii=False))
-                if not q or q in blob:
-                    hits.append(dict(hit_type="note", **n))
-        return dict(query=query, count=len(hits), hits=hits)
+def calendar_day(value):
+    """Compare recorded calendar dates, without guessing missing time zones."""
+    m = re.match(r"(?:D:)?(\d{4})[-/]?(\d{2})[-/]?(\d{2})", as_text(value).strip())
+    if m:
+        try:
+            return date(*map(int, m.groups())).isoformat()
+        except ValueError:
+            pass
 
-    for a in index.get("annotations", []):
-        if src_f and a.get("path") != src_f:
-            continue
-        if tag_f and not any(tag_f == norm(t).strip() for t in (a.get("tags") or [])):
-            continue
-        if kind_f and kind_f != norm(a.get("type", "")).strip():
-            continue
-        blob = norm(" ".join(as_text(a.get(k)) for k in ("quote", "comment", "context", "region_text", "author", "path")))
-        if not q or q in blob:
-            hits.append(dict(hit_type="annotation", id=a["id"], path=a["path"], page=a.get("page"),
-                             type=a.get("type"), quote=a.get("quote"), comment=a.get("comment")))
-    if not hits:
-        for f in index.get("files", []):
-            if f.get("role") == "control" or (src_f and f.get("path") != src_f):
+
+def phrase(value):
+    return " ".join(norm(value).split())
+
+
+def members(value):
+    if not isinstance(value, list):
+        value = re.split(r"[,，;；|]", as_text(value))
+    return {phrase(s) for s in value}
+
+
+def locate(text, query):
+    """Display a short window only. The index retains the full original text."""
+    normalized = phrase(text)
+    pos = normalized.find(query)
+    if pos < 0:
+        return
+    raw = as_text(text)
+    if len(raw) <= 300:
+        return raw
+    # The displayed snippet collapses spacing, never the stored original.
+    compact = " ".join(raw.split())
+    if len(normalized) != len(compact):
+        # Keep source spelling when case folding or compatibility forms expand.
+        count = 0
+        for offset, char in enumerate(compact):
+            count += len(norm(char))
+            if count > pos:
+                pos = offset
+                break
+    left, right = max(0, pos-90), pos+len(query)+120
+    return ("…" if left else "") + compact[left:right] + ("…" if right < len(compact) else "")
+
+
+def body_lines(f):
+    if "pages" in f:
+        for page in f["pages"]:
+            for n, line in enumerate(page["text"].splitlines(), 1):
+                yield {"page": page["page"], "line": n}, line
+    elif "visible_lines" in f:
+        for n, line in f["visible_lines"].items():
+            yield {"line": int(n)}, line
+    else:
+        for n, line in enumerate(re.split(r"\r\n?|\n", f["text"]), 1):
+            yield {"line": n}, line
+
+
+def search_index(index, query, notes_path=None, source=None, tag=None, topic=None, entity=None,
+                 kind=None, color=None, since=None, until=None):
+    q = phrase(query)
+    src = re.sub(r"^(?:/input/|\./)", "", source.replace("\\", "/")) if source else None
+    filters = dict(source=source, tag=tag, topic=topic, entity=entity, kind=kind,
+                   color=color, since=since, until=until)
+    filters = {k: v for k, v in filters.items() if v is not None}
+    files = {f["path"]: f for f in index["files"] if f["role"] != "control"}
+    warnings, hits = [], []
+    if src and src not in files and src in index.get("alias_conflicts", []):
+        warnings.append(f"ambiguous_source: {src}. Check missing or conflicting alias targets.")
+        src = None
+    if src and src not in files:
+        choices = index.get("alias_lookup", {}).get(src)
+        if choices is None:
+            choices = [p for p in files if Path(p).name == src]
+        if len(choices) == 1:
+            src = choices[0]
+            warnings.append(f"source_resolved: {source} -> {src}. Verify the declaration against the file.")
+        elif choices:
+            warnings.append(f"ambiguous_source: {choices}. Specify one relative path.")
+            src = None  # Keep the requested filter active even when ambiguous.
+    rgb = color_rgb(color) if color else None
+
+    def accepts(a):
+        if source and (src is None or (src != (a.get("path") or a.get("source")) and
+                                      src not in (a.get("paths") or []))):
+            return False
+        if kind and phrase(kind) != phrase(a.get("kind") or a.get("type")):
+            return False
+        if color:
+            actual = color_rgb(a.get("color"))
+            equal = rgb and actual and max(abs(x-y) for x, y in zip(actual, rgb)) <= 0.5/255
+            if phrase(color) in {"green", "绿色"} and actual == [0, 1, 0]:
+                equal = True
+            if not equal and phrase(color) != phrase(a.get("raw_color") or a.get("color")):
+                return False
+        attrs = facets(a)
+        if tag and phrase(tag).strip("#") not in members(attrs.get("tags")):
+            return False
+        if entity and phrase(entity) not in members(attrs.get("entities")):
+            return False
+        if topic and phrase(topic) not in members(attrs.get("topic")):
+            return False
+        if since or until:
+            when = calendar_day(attrs.get("time"))
+            if not when or (since and when < since) or (until and when > until):
+                return False
+        return True
+
+    def consider(hit_type, obj, fields, extra=None):
+        if not accepts(obj):
+            if hit_type != "annotation":
+                return
+            # A joined row may fill absent fields but never override an annotation.
+            for row in files[obj["path"]].get("metadata_links", []):
+                candidate = dict(obj)
+                for k, value in facets(row["fields"]).items():
+                    if not candidate.get(k) and not (k == "time" and (obj.get("created") or obj.get("modified"))):
+                        candidate[k] = value
+                if accepts(candidate):
+                    extra, obj = {"catalogue": row}, candidate
+                    break
+            else:
+                return
+        for field in fields:
+            value = obj.get(field)
+            if not value:
                 continue
-            if q and q in norm(f.get("text", "")):
-                hits.append(dict(hit_type="file", path=f["path"], sha256=f.get("sha256")))
-    return dict(query=query, count=len(hits), hits=hits)
+            snippet = locate(value, q)
+            if snippet is not None:
+                break
+        else:
+            if q:
+                return
+            field, snippet = None, ""
+        evidence = {k: obj[k] for k in ("id", "content_id", "path", "source", "sha256", "page",
+                    "rect", "quad_points", "line", "end_line", "column", "pointer", "row", "paragraph",
+                    "inherited_fields", "reported_source", "reported_page", "type", "kind", "quote", "comment", "annotation_ids",
+                    "tags", "entities", "topic", "color", "raw_color", "created", "modified", "time", "author")
+                    if obj.get(k) is not None}
+        hits.append(dict(**evidence, hit_type=hit_type, matched_field=field, snippet=snippet, **(extra or {})))
+
+    if notes_path:
+        data = json.loads(notes_path.read_text(encoding="utf-8-sig"))
+        notes = data.get("notes", []) if isinstance(data, dict) else data
+        if isinstance(notes, list):
+            for n in notes:
+                if isinstance(n, dict):
+                    consider("note", n, list(n), {"note": n})
+    else:
+        for a in index["annotations"]:
+            if a["path"] not in files:
+                continue
+            consider("annotation", a, ("quote", "comment", "region_text", "author", "topic", "tags", "entities"))
+        if not kind and not color:
+            for p, f in files.items():
+                if source and p != src:
+                    continue
+                base = dict(path=p, sha256=f["sha256"], **facets(f["metadata"]))
+                for row in f.get("metadata_records", []):
+                    values = row["fields"]
+                    obj = {**base, **facets(values), **row}
+                    consider("metadata", obj, ["fields"])
+                # Only apply catalogue facets from one unambiguous source row at a time.
+                candidates = [base] + [{**facets(row["fields"]), **base, "catalogue": row}
+                                       for row in f.get("metadata_links", [])]
+                scope = next((b for b in candidates if accepts(b)), None)
+                if scope is None:
+                    continue
+                if not q:
+                    consider("file", scope, [], {"catalogue": scope.get("catalogue")})
+                    continue
+                for pos, line in body_lines(f):
+                    snippet = locate(line, q)
+                    if snippet is not None:
+                        hits.append(dict(hit_type="text", snippet=snippet, matched_field="text", **scope, **pos))
+    if not hits:
+        warnings.append("low_recall: no match. Check spelling, aliases, date coverage and filters separately.")
+    unread = [p for p, f in files.items() if f["status"] != "ok" and (not source or p == src)]
+    if unread:
+        warnings.append("low_recall: incomplete extraction. Check issues before answering.")
+    if hits:
+        warnings.append("possible_false_positive: check context, negation, versions and duplicate hashes. "
+                        "Lexical hits are not independent findings.")
+    return dict(query=query, filters=filters, count=len(hits), hits=hits, incomplete_sources=unread,
+                warnings=warnings)
 
 
 def write_atomic(path, obj):
@@ -808,43 +1241,75 @@ def write_atomic(path, obj):
         tmp.unlink(missing_ok=True)
 
 
+def beneath(path, parent):
+    return path == parent or parent in path.parents
+
+
+def workspace_path(path, root):
+    resolved = (root / path).resolve()
+    if not beneath(resolved, root):
+        raise ValueError(f"Path is outside {root}")
+    return resolved
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--input", type=Path, required=True)
-    ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--search", help="Search existing index or notes JSON without modifying files")
-    ap.add_argument("--notes", type=Path, help="Optional structured notes JSON / result.json to search")
-    ap.add_argument("--source", help="Filter search by relative file path")
-    ap.add_argument("--tag", help="Filter search by tag")
-    ap.add_argument("--topic", help="Filter search by topic")
-    ap.add_argument("--entity", help="Filter search by entity")
-    ap.add_argument("--kind", help="Filter search by note/annotation kind")
+    ap.add_argument("--out", type=Path, required=True, help="Work directory only")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--search", nargs="?", const="", help="Query the work index or a notes snapshot")
+    mode.add_argument("--check-copy", nargs=2, type=Path, metavar=("SOURCE", "WORK_COPY"),
+                      help="Compare a file under input to an existing copy under work, read only")
+    ap.add_argument("--notes", type=Path, help="Notes JSON snapshot under work")
+    ap.add_argument("--source", help="Relative path, unique basename or declared alias")
+    for field in ("tag", "topic", "entity", "color"):
+        ap.add_argument("--"+field)
+    ap.add_argument("--kind", "--type", help="Annotation type or note kind")
+    ap.add_argument("--since", type=date.fromisoformat, help="Inclusive start, YYYY-MM-DD")
+    ap.add_argument("--until", type=date.fromisoformat, help="Inclusive end, YYYY-MM-DD")
+    ap.add_argument("--time", type=date.fromisoformat, help="One recorded day, YYYY-MM-DD")
     args = ap.parse_args()
-    idx_path = args.out.resolve() / INDEX
-    if args.search is not None:
-        index = json.loads(idx_path.read_text(encoding="utf-8-sig")) if idx_path.is_file() else {}
-        res = search_index(index, args.search, args.notes, args.source, args.tag, args.topic, args.entity, args.kind)
-        print(json.dumps(res, ensure_ascii=False))
-        return 0
-    inp, out = args.input.resolve(), args.out.resolve()
-    if inp == out or inp in out.parents:
-        raise ValueError("--out must be a separate work directory outside --input")
-    index = build(inp)
-    write_atomic(idx_path, index)
-    summary = dict(
-        index=str(idx_path),
-        case_id=index["case_id"],
-        required_fields=index["required_fields"],
-        files=len(index["files"]),
-        annotations=len(index["annotations"]),
-        duplicates=len(index["duplicates"]),
-        version_candidates=len(index["version_candidates"]),
-        issues=len(index["issues"]),
-    )
-    print(json.dumps(summary, ensure_ascii=False))
+    if args.search is None and any((args.source, args.tag, args.topic, args.entity, args.kind,
+                                    args.color, args.since, args.until, args.time, args.notes)):
+        ap.error("Use --search with filters or --notes")
+    inp, work = args.input.resolve(), args.out.resolve()
+    reserved = [Path("/app/output").absolute(), Path("/input").resolve()]
+    if (beneath(work, inp) or any(beneath(work, path) for path in reserved)
+            or beneath(inp, reserved[0])
+            or any(p.name.casefold() == "output" and p.parent.name.casefold() == "app"
+                   for root in (work, inp) for p in (root, *root.parents))):
+        ap.error("Use a separate work directory outside input and output")
+    if not inp.is_dir():
+        ap.error("Input directory is unavailable")
+    idx_path = work / INDEX
+    try:
+        if args.check_copy:
+            src, dst = args.check_copy
+            left = file_hash(workspace_path(src, inp))
+            right = file_hash(workspace_path(dst, work))
+            res = dict(source=str(src), work_copy=str(dst), source_sha256=left, target_sha256=right,
+                       equal=left == right)
+        elif args.search is not None:
+            index = json.loads(workspace_path(INDEX, work).read_text(encoding="utf-8-sig"))
+            if index["root"] != str(inp):
+                ap.error("Index belongs to another input. Rebuild it first.")
+            notes = workspace_path(args.notes, work) if args.notes else None
+            since, until = args.time or args.since, args.time or args.until
+            if since and until and since > until:
+                ap.error("Invalid date range")
+            res = search_index(index, args.search, notes, args.source, args.tag, args.topic,
+                               args.entity, args.kind, args.color,
+                               since and since.isoformat(), until and until.isoformat())
+        else:
+            index = build(inp)
+            write_atomic(idx_path, index)
+            res = dict(index=str(idx_path), case_id=index["case_id"], required_fields=index["required_fields"],
+                       **index["summary"])
+    except (OSError, ValueError) as e:
+        ap.error(str(e))
+    print(json.dumps(res, ensure_ascii=False))
     return 0
 
 
 if __name__ == "__main__":
-    sys.dont_write_bytecode = True
     raise SystemExit(main())

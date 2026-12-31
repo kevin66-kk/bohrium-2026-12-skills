@@ -2,16 +2,20 @@
 
 ## 好任务
 
-科研人员在 PDF、Markdown、网页剪藏与版本笔记中留下的高亮、下划线、便签与手写批注，一旦离开原文件就容易丢失页码、坐标、颜色语义与版本归属，退化为无法回溯的零散摘抄。本 Skill 实现多载体批注保真抽取、结构化笔记、有据知识关联、跨版本防串味与可检索沉淀，并诚实登记加密、损坏和扫描空页的恢复路径。
+研究组接手资料库时，文件名可能只剩别名，管理登记换过批次，读者在 PDF、网页或笔记库里的标记也分散了。回答一个问题之前，先得确认哪些文件能打开、哪些标注指向同一段原文、相同内容是否被重复计算。把文件实际恢复出来，并让下一位读者能沿“问题 → 笔记 → 批注 → 原位置”复查，是本作品的交付目标。
 
 ## 好作品
 
-入口为 [SKILL.md](SKILL.md)，采用“只读保真抽取 → 直写契约 → 纯只读体检”三段式零摩擦流程，全部命令使用绝对路径 `/skills/weekly-skill/scripts/...`（依赖见 [environment/resources.yaml](environment/resources.yaml)），离线运行：
+从 [SKILL.md](SKILL.md) 启动。适合获准访问的本地资料库，无需联网和账号。按 [环境清单](environment/resources.yaml) 事先配置 Python 3.9+。如有 PDF，优先准备 PyMuPDF。pypdf 可保留批注几何与页文字，选文缺失会明示。PyYAML 用于复杂 YAML。标准库可独立运行最小示例、DOCX 正文与直接格式解析、常见 BibTeX 字段提取及交付体检。
 
-1. **多载体只读盘点与批注保真抽取**（`extract_annotations.py`）：全量登记目录权限与 SHA-256、识别完全重复副本、别名与新旧版本差异；使用 PyMuPDF（无则降级 pypdf）精确提取 PDF 的 Highlight/Underline/StrikeOut/Text/FreeText/Ink 批注的物理页码、矩形坐标、RGB 颜色、作者/时间、评语与底层逐字原文，并同步提取 Markdown/HTML/JSON/CSV 批注及提供 `--search` 过滤检索，绝不写入 `/app/output/`。
-2. **结构化笔记、有据关联与直写契约**：参照 [annotation-curation-guide.md](references/annotation-curation-guide.md) 归并跨版本批注、建立有证据支撑的笔记与关联，直接按本案 `output_contract` 写出 `/app/output/result.json` 与 `/app/output/knowledge_notes.md`。
-3. **纯只读非破坏性体检**（`verify_delivery.py`）：只读核查 JSON 合法性、`case_id` 与必填 `output_contract` 字段，给出未知文件、全文未命中引文、页码错位及未交代重复/加密/损坏/扫描文件预警（仅写 `/app/work/delivery_check.json`），绝不改写交付物。示意见 [minimal_example/example.md](examples/minimal_example/example.md)。
+1. **核对工单并盘点。** 先读 `/input/case.json` 和 `/input/task.md`。使用入口中的绝对路径命令递归读取文件，逐一核对九份及增补材料、目录权限、字节和哈希。对同哈希组、声明别名、行政版本和正文差异分别建索引。保留各路径和源批注编号，逐页或逐行查证。
+2. **检索、恢复和交付。** 把真实检索条件和问题 ID 对应到命中、排除项、回答与证据。按[指南](references/annotation-curation-guide.md)确认颜色图例，整理有原文依据的笔记与双端关联。Agent 按工单在 `/app/output/` 创建恢复件和目录索引，回读并核对哈希。直接写出符合原契约的 `result.json` 和 `knowledge_notes.md`。缺件、无法判断和运行失败分别注明。
+3. **只读复核。** 体检报告位于 `/app/work/delivery_check.json`。契约硬错误需修复，其他提示回查原件。体检不改交付物。工作索引缺失时仍可做契约检查。完整[合成练习](examples/minimal_example/example.md)包含输入构造、检索正负对照、恢复日志和实际写表代码。
 
 ## 好效果
 
-离线集成测试在合成多载体资料库（含多色高亮/下划线/删除线/便签/自由文本/手写笔迹 PDF、完全重复副本、v1/v2 行政版本演进、Markdown/HTML/JSON/CSV 批注、扫描空页、加密与损坏 PDF）上全面通过，验证了坐标/颜色/底层文字精度、过滤检索、零改动交付文件、硬契约错误拦截及软预警诊断。正式案例表现仍待平台实测验证。
+同一组离线合成输入中，`lab.md` 含标注词 signal 和标签 optics，`log.txt` 仅在正文含 signal。按不同来源文件计数，旧版搜 signal 只返回前者，加一个不存在的标签反而返回两份。2.0.0 在这两次查询中分别返回两份和零份，加 optics 标签只返回前者。该对照覆盖的是脚本筛选行为。
+
+另一次独立合成试用登记了九条阅读路径，实际恢复并核对两份指定原件，写出九行索引。三处有关同一对象的高亮里有一份重复下载，回查后保留两次独立读数。损坏材料仍登记为不可核，未凭读数差推断是否超差。以上结果仅代表离线试用，正式案例的质量和增益由平台实测。
+
+脚本版本、文件哈希与解析后端随索引记录。维护时固定同一输入，先复跑最小练习再比较锚点、独立证据数、检索误差和目标哈希。无内置 OCR 或手写识别，DOCX 不推断分页或继承样式，BibTeX 不求值宏，关联理由与语义正确性由使用者回看原件复核。
