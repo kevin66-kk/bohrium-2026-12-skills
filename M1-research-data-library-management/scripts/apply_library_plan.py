@@ -9,8 +9,6 @@ from pathlib import Path, PureWindowsPath
 import stat
 import sys
 import tempfile
-import unicodedata
-import zipfile
 from datetime import datetime, timezone
 
 
@@ -22,8 +20,8 @@ OK = {"copied", "reused"}
 TRANSFERS = {"copy", "duplicate", "recover", "quarantine"}
 COLUMNS = ("source target action status sha256 target_sha256 type size mode mtime_ns target_mode doc_id aliases "
            "metadata provenance supersedes differences evidence rights reason recovery "
-           "undo created_dirs seq utc extra version_kind").split()
-FACTS = "doc_id aliases metadata provenance supersedes differences evidence rights version_kind".split()
+           "undo created_dirs seq utc extra version_kind version_of restore_check").split()
+FACTS = "doc_id aliases metadata provenance supersedes version_of differences evidence rights version_kind".split()
 
 
 def disjoint(a, b):
@@ -73,21 +71,37 @@ def file_info(path):
     return info
 
 
+def hash_stream(src, dest=None):
+    h = hashlib.sha256()
+    for block in iter(lambda: src.read(CHUNK), b""):
+        h.update(block)
+        if dest is not None:
+            dest.write(block)
+    return h.hexdigest()
+
+
 def digest(path, dest=None):
     before = file_info(path)
     if not before.st_mode & 0o444:
         raise PermissionError(f"no read bits: {path}")
-    h = hashlib.sha256()
     with path.open("rb") as src:
-        for block in iter(lambda: src.read(CHUNK), b""):
-            h.update(block)
-            if dest is not None:
-                dest.write(block)
+        sha = hash_stream(src, dest)
     after = path.stat()
     if not os.path.samestat(before, after) or (before.st_size, before.st_mtime_ns) != (
             after.st_size, after.st_mtime_ns):
         raise ValueError(f"file changed during read: {path}")
-    return h.hexdigest()
+    return sha
+
+
+def restore_check(target, op, out):
+    """Restore from the published copy, then read back the independent file."""
+    with tempfile.TemporaryFile(dir=out) as restored:
+        archived = digest(target, restored)
+        restored.seek(0)
+        sha = hash_stream(restored)
+        op["restore_check"] = dict(source_sha256=op["sha256"], restored_sha256=sha, bytes=restored.tell())
+        if not (op["sha256"] == archived == sha and restored.tell() == op["size"]):
+            raise ValueError("restored bytes differ from source")
 
 
 def atomic(path, data):
@@ -206,7 +220,8 @@ def transfer(src_root, out, op, checkpoint, preview=None):
         parent = parent.parent
     op["planned_dirs"] = [d.relative_to(out).as_posix() for d in reversed(chain)]
     op["recovery"] = op["recovery"] or "recheck both hashes and retry the same mapping"
-    checkpoint()
+    if chain:
+        checkpoint()
     for d in reversed(chain):
         d.mkdir(mode=0o700)
         op["created_dirs"].append(d.relative_to(out).as_posix())
@@ -369,7 +384,7 @@ def archive(root, out, plan, dry_run=False, rebuild=False):
             # checksum or promote a duplicate to the canonical source.
             request = requests.get(key, {})
             op["action"] = row.get("action") or request.get("action", "copy")
-            expected = request.get("extra", {}).get("expected_sha256")
+            expected = request.get("extra", {}).get("expected_sha256") or previous.get(key, {}).get("sha256")
             if expected and not op["extra"].get("expected_sha256"):
                 op["extra"]["expected_sha256"] = expected
             requests[key] = op
@@ -377,7 +392,10 @@ def archive(root, out, plan, dry_run=False, rebuild=False):
         try:
             transfer(root, out, op, save, preview)
             if op["status"] in OK:
-                op["target_mode"] = format(stat.S_IMODE(safe_path(out, key[1]).stat().st_mode), "04o")
+                target = safe_path(out, key[1])
+                op["target_mode"] = format(stat.S_IMODE(target.stat().st_mode), "04o")
+                if op["action"] == "recover":
+                    restore_check(target, op, out)
                 prior = previous.get(key)
                 if prior and prior["sha256"] == op["sha256"]:
                     op["prior_seq"] = prior["seq"]
@@ -391,20 +409,23 @@ def archive(root, out, plan, dry_run=False, rebuild=False):
                 op["undo"] = {"rmdir_if_empty": op["created_dirs"][::-1]}
             op.update(status="failed", reason=(str(op["reason"]) + " | " + str(exc)).strip(" |"),
                       recovery=row.get("recovery") or "check path, permissions, space and hashes, then retry")
-        if not dry_run:
+        # Mutating transfers checkpoint before publication. Read-only rows ride
+        # the next checkpoint or the final index transaction.
+        if not dry_run and (op["created_dirs"] or op["undo"] != "none"):
             save()
     if not dry_run:
         event = publish_index(root, out, journal, save, prior_index, rebuild)
         if rebuild:
             return event
     return [{k: op[k] for k in ("seq", "source", "target", "action", "status", "reason", "recovery",
-                                 "sha256", "target_sha256", "planned_target_sha256") if k in op}
+                                 "sha256", "target_sha256", "planned_target_sha256", "restore_check") if k in op}
             for op in ops[start:]]
 
 
 def body_lines(path):
     ext = path.suffix.casefold()
     if ext == ".docx":
+        import zipfile
         from inventory_library import docx_paragraphs
         with zipfile.ZipFile(path) as package:
             for number, text in docx_paragraphs(package):
@@ -423,6 +444,7 @@ def body_lines(path):
 
 def search(out, query):
     """Exact substring search with field/line locators. No model or external index."""
+    import unicodedata
     if not query.strip():
         raise ValueError("nonempty search required")
 

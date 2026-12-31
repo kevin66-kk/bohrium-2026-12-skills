@@ -12,7 +12,6 @@ import re
 import stat
 import tempfile
 import unicodedata
-import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from collections import defaultdict
@@ -31,7 +30,7 @@ HINTS = {
         r"internal[ _-]?(?:use|only)|restricted|权限|许可|授权|保密|内部使用|仅限.{0,20}(?:内部|组内|使用|查阅)|"
         r"不得外传|只读|访问范围|再分发|公开范围|版权", re.I),
     "metadata": re.compile(
-        r"metadata|catalog|bibliogr|manifest|zotero|author|creator|title|doi\b|isbn|year|journal|"
+        r"metadata|catalog|bibliogr|manifest|register|file[_ -]?list|^(?:expected_)?files$|zotero|author|creator|title|doi\b|isbn|year|journal|"
         r"\bdate\b|publisher|issued|keywords|published|project|instrument|citation.?key|abstract|"
         r"doc(?:ument)?[_ -]?id|retention|元数据|清单|目录|作者|标题|题名|年份|日期|期刊|"
         r"关键词|项目|仪器|来源|保存期|文档编号|摘要|出版", re.I),
@@ -111,6 +110,8 @@ def json_rows(data, emit, hints, pointer="", context=None, case=False):
                     if k.lower() in IDENTITY and isinstance(v, (str, int))}
         parent = {"locator": "#" + pointer, "fields": identity} if identity else context
         for key, value in data.items():
+            if case and key in {"files", "expected_files"} and isinstance(value, list):
+                value = [{"path": v} if isinstance(v, str) else v for v in value]
             nested = isinstance(value, dict) or (isinstance(value, list)
                                                 and any(isinstance(v, (dict, list)) for v in value))
             if case and key.lower() in CONTROL and not (nested and key.lower() in {"order", "task"}):
@@ -337,6 +338,7 @@ def read_records(stream, result, entry):
 
 
 def xml_part(package, name, limit):
+    import xml.etree.ElementTree as ET
     try:
         info = package.getinfo(name)
     except KeyError as exc:
@@ -374,6 +376,7 @@ def docx_paragraphs(package):
 
 
 def inspect_zip(file, result, entry):
+    import xml.etree.ElementTree as ET
     # Only selected small members are read and CRC-checked. Never extract to disk.
     with zipfile.ZipFile(file) as package:
         members = package.infolist()
@@ -481,6 +484,7 @@ def stream_signal(pdf, start, end, header):
 
 
 def xmp_fields(pdf, stream, result, entry, number):
+    import xml.etree.ElementTree as ET
     body = pdf_stream(pdf, *stream, 1024 * 1024)
     loc = "XMP object " + number
     if not body or b"<!DOCTYPE" in body.replace(b"\0", b"").upper():
@@ -572,6 +576,7 @@ def inspect(file, result, entry):
             issue(result, entry, "type_mismatch", "PDF signature")
         inspect_pdf(file, result, entry)
     elif kind in {"zip", "docx", "pptx", "xlsx", "odt", "ods", "odp"} or header.startswith(b"PK\x03\x04"):
+        import xml.etree.ElementTree as ET
         if kind not in {"zip", "docx", "pptx", "xlsx", "odt", "ods", "odp"}:
             issue(result, entry, "type_mismatch", "ZIP signature")
         try:
@@ -680,7 +685,43 @@ def inventory(root):
         if len(known) < len(items):
             result["unresolved_names"].append({"name": name, "paths": [e["path"] for e in items],
                                                "unknown": [e["path"] for e in items if not e["sha256"]]})
+    # Only compare explicit inventory paths. Never open a path supplied by a document.
+    seen = {e["path"] for e in result["files"] + result["directories"]}
+    blocked = {d["path"] for d in result["directories"] if d["access"] != "listed"}
+    blocked.update(unstable)
+    for row in result["metadata"]:
+        for key, value in row["fields"].items():
+            if key.casefold() not in {"path", "file_path", "source_path", "路径", "文件路径"} or not isinstance(value, str):
+                continue
+            path = value.removeprefix("/input/").removeprefix("./")
+            if (path in seen or "\\" in path or ":" in path or set(path.split("/")) & {"", ".", ".."}
+                    or any(path.startswith(d + "/") for d in blocked)):
+                continue
+            seen.add(path)
+            result["issues"].append(dict(path=path, code="missing", detail=row["source"] + " " + row["locator"]))
+    for item in result["issues"]:
+        code = item["code"]
+        item["recovery"] = ("核清单路径并索取授权副本" if code == "missing" else
+                            "申请授权可读导出" if code.startswith(("encrypted", "no_read", "unreadable")) else
+                            "索取完整副本并重验" if code.startswith(("empty", "corrupt")) else "复核原件后重盘")
     return result
+
+
+def summary(data):
+    notes = data["version_notes"]
+    return {
+        "same_name_diff_hash": len(data["name_collisions"]),
+        "diff_name_same_hash": sum(len({unicodedata.normalize("NFC", Path(p).name).casefold()
+                                        for p in g["paths"]}) > 1 for g in data["duplicate_groups"]),
+        "version_evidence": {"candidate_rows": len(notes), "explicit_fields": sum(
+            any(r["fields"].get(k) for k in ("supersedes", "version_of", "替代")) for r in notes)},
+        "exceptions": len({i["path"] for i in data["issues"]}),
+        "rules": ["同名异内容分存，保留独立 ID、来源和完整 SHA-256，禁止覆盖",
+                  "异名同内容可复用，保留全部来源路径和别名映射",
+                  "仅据正文、元数据或行政说明明示建立 supersedes/version_of，疑似同族不按 final/v2 或时间戳排序",
+                  "损坏、加密、空件、无权、清单缺件逐件查 issues 和恢复条件，勿补造",
+                  "固定目标，先验哈希，相同复用，恢复后读回实物重算 SHA-256"],
+        **{k: len(v) for k, v in data.items() if k != "output_contract" and isinstance(v, list)}}
 
 
 def main():
@@ -710,8 +751,7 @@ def main():
         finally:
             temp.close()
             Path(temp.name).unlink(missing_ok=True)
-    print(json.dumps({key: len(value) for key, value in result.items()
-                      if key != "output_contract" and isinstance(value, list)}))
+    print(json.dumps(summary(result), ensure_ascii=False))
 
 
 if __name__ == "__main__":

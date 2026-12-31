@@ -1,14 +1,17 @@
-"""Read one manuscript. Offsets refer to raw paragraphs, [start,end)."""
+"""Index one manuscript. Spans are half-open."""
 import sys
 import json
 import re
-from pathlib import Path
+import os
+from os.path import basename, dirname, isfile, join, realpath
 
 FIXED = {"C01": 8, "C02": 8, "C03": 8, "P01": 9}
 LABEL = re.compile(r"^\s*[#*【\[（(〔「\s]*[EeＥｅ]\s*(\d{1,3})(?![a-zA-Z\d])[\]】）)〕」*:：、．\s]*(?:\.(?!\d)\s*)?")
 PLAN = r"(?<![模构])拟(?!合)|计划|尚未|有待|待验证|待冻结|待定|未开展|未实施|尚待|暂未|将(?:在|用|于|对|验证)|\b(?:plan(?:s|ned|ning)?|propos\w*|intend\w*|will|would|pending|not yet|yet to|prospective|aims? to|set out to)\b"
 DEMO = r"构造(?:的)?(?:示例|例子|对话|片段)|构拟|虚构|假想|示意对话|\b(?:constructed|hypothetical|illustrative|invented|fictional|fabricated)\b"
-STATE = re.compile(PLAN+"|"+DEMO+r"|概念方案|零模型|例外|除外|实测|观测|可能|自述|互动序列|未冻结|待[^，。]{0,7}冻结|待验收|概念设计|候选验收值|\b(?:null model|self[- ]reports?|interaction\w* sequences?|observed|may|might|suggest\w*)\b", re.I)
+KEY = DEMO+r"|例外|零模型|自述|互动序列|\b(?:null[- ]models?|self[- ‐‑]report\w*|interaction(?:al)? sequences?)\b"
+FOCUS = re.compile(KEY+r"|除[^除。！？]*外|零分布|然而|但|未达显著|[不无]显著|\b(?:except(?:ions?)?|whereas|however|but|null[- ]distribution)\b",re.I)
+STATE = re.compile(PLAN+"|"+KEY+r"|概念方案|除外|实测|观测|可能|未冻结|待[^，。]{0,7}冻结|待验收|概念设计|候选验收值|\b(?:observed|may|might|suggest\w*)\b",re.I)
 U = r"(?:[%％‰]|(?:°[CF]|[°℃]|[µμnumckMG]?(?:mol|Hz|Pa|[mgLsVWAJKlN])|min|h|rpm|ppm|days?|weeks?|years?|hours?|seconds?|ms|株|种|毫秒|分钟|小时|天|周|年|次|例|名|人|组|个|倍|毫米|厘米|千米|米|千克|克|毫升)(?![A-Za-z]))"
 EXP = r"(?:[⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹]+|\^?[−-]\d+|\^\d+)"
 UNIT = U+EXP+"?"
@@ -29,13 +32,15 @@ def language(text):
 
 
 def anchors(text):
-    refs = []
+    refs, focus = [], []
     a = 0
     for b in [m.end() for m in STOP.finditer(text)] + [len(text)]:
         refs.extend([m[0], a, b] for m in CITE.finditer(text, a, b))
+        if FOCUS.search(text,a,b):
+            focus.append(text[a:b].strip())
         a = b
     plain = CITE.sub(" ", text)
-    return dict(lang=language(text), values=VALUE.findall(plain),
+    return dict(lang=language(text), fidelity_anchors=focus, values=VALUE.findall(plain),
                 symbols=re.findall(r"[±≤≥≈≠<>=×−∓→↑↓αβχρΔ²³]", plain),
                 citations=refs, states=list(dict.fromkeys(STATE.findall(text))))
 
@@ -44,8 +49,34 @@ def attr(node, key):
     return next((v for k, v in node.items() if k.split("}")[-1] == key), "")
 
 
-def word(path, data, add):
+def parts(path, verified):
+    import zlib
+    names = ["word/document.xml","word/comments.xml","word/numbering.xml"]
+    if verified and sys.version_info>=(3,10):
+        # Read XML bytes only.
+        from zipimport import zipimporter
+        try:
+            z = zipimporter(str(path))
+            z.invalidate_caches()
+            out = {}
+            for k in names:
+                try:
+                    out[k] = z.get_data(k)
+                except OSError as e:
+                    if e.errno or k==names[0]:
+                        raise
+            return out
+        except (ImportError,OSError,ValueError,zlib.error):
+            pass
     import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            return {k:z.read(k) for k in names if k in z.namelist()}
+    except (zipfile.BadZipFile,zlib.error) as e:
+        raise OSError(str(e)) from e
+
+
+def word(path, data, add, verified):
     from xml.etree import ElementTree as ET
     ps, notes = data["paragraphs"], data["comments"]
     yellow, cells = data["yellow"], data["cells"]
@@ -107,86 +138,90 @@ def word(path, data, add):
 
     counts = [0, 0, 0]
     tables = iter(range(1,10**9))
-    with zipfile.ZipFile(path) as z:
-        def read(name):
-            return ET.fromstring(z.read("word/"+name+".xml"))
-        for name in ("comments", "numbering"):
-            if "word/"+name+".xml" not in z.namelist():
-                continue
-            try:
-                root = read(name)
-                if name == "comments":
-                    for c in root:
-                        lines = ["".join(t.text or "" if t.tag.endswith("}t") else
-                                         chars.get(t.tag.split("}")[-1],"") for t in p.iter())
-                                 for p in c.findall(".//{*}p")]
-                        notes[attr(c, "id")] = dict(author=attr(c, "author"), text="\n".join(lines))
-                else:
-                    defs = {}
-                    for d in root.findall("{*}abstractNum"):
-                        t = d.find("./{*}lvl/{*}lvlText")
-                        if t is not None and re.search(r"E0?%1", attr(t, "val")):
-                            start = d.find("./{*}lvl/{*}start")
-                            defs[attr(d, "abstractNumId")] = int(attr(start, "val")) if start is not None else 1
-                    for n in root.findall("{*}num"):
-                        key = attr(n.find("{*}abstractNumId"), "val")
-                        if key in defs:
-                            v = n.find("./{*}lvlOverride/{*}startOverride")
-                            lists[attr(n, "numId")] = defs[key] if v is None else int(attr(v,"val"))
-            except (ValueError, ET.ParseError, AttributeError) as e:
-                data["issues"].append(name+" "+str(e))
-        walk(read("document"))
+    xml = parts(path,verified)
+    doc = xml.pop("word/document.xml")
+    for name,raw in xml.items():
+        try:
+            root = ET.fromstring(raw)
+            if name == "word/comments.xml":
+                for c in root:
+                    lines = ["".join(t.text or "" if t.tag.endswith("}t") else
+                                     chars.get(t.tag.split("}")[-1],"") for t in p.iter())
+                             for p in c.findall(".//{*}p")]
+                    notes[attr(c, "id")] = dict(author=attr(c, "author"), text="\n".join(lines))
+            else:
+                defs = {}
+                for d in root.findall("{*}abstractNum"):
+                    t = d.find("./{*}lvl/{*}lvlText")
+                    if t is not None and re.search(r"E0?%1", attr(t, "val")):
+                        start = d.find("./{*}lvl/{*}start")
+                        defs[attr(d, "abstractNumId")] = int(attr(start, "val")) if start is not None else 1
+                for n in root.findall("{*}num"):
+                    key = attr(n.find("{*}abstractNumId"), "val")
+                    if key in defs:
+                        v = n.find("./{*}lvlOverride/{*}startOverride")
+                        lists[attr(n, "numId")] = defs[key] if v is None else int(attr(v,"val"))
+        except (ValueError, ET.ParseError, AttributeError) as e:
+            data["issues"].append(name+" "+str(e))
+    walk(ET.fromstring(doc))
     for k, pos in {**points, **opened}.items():
         notes[k].setdefault("range", pos+pos)
     return marks
 
 
 def inspect(src):
-    import hashlib, os
-    import zipfile
-    from xml.etree import ElementTree as ET
+    try:
+        from _sha2 import sha256
+    except ImportError:
+        from hashlib import sha256
     ps, body, issues, notes = {}, [], [], {}
     files, inputs, targets = {}, {}, {}
     data = dict(files=files, inputs=inputs, issues=issues, paragraphs=ps, cells={},
                 comments=notes, yellow={}, targets=targets)
-    base = src if src.is_dir() else src.parent
-    paths = sorted(src.rglob("*") if src.is_dir() else base.glob("*") if src.suffix==".json" else [src],
-                   key=lambda p: (len(p.parts), p.name != "case.json", str(p)))
+    src = os.path.abspath(src)
+    folder = os.path.isdir(src)
+    base = src if folder else dirname(src)
+    manifest = not folder and src.endswith(".json") and isfile(src)
+    paths = [join(base,f) for f in os.listdir(base)] if manifest else [src]
+    if folder:
+        paths = [join(d,f) for d,_,fs in os.walk(base) for f in fs]
+    paths.sort(key=lambda f:(f.count(os.sep),basename(f)!="case.json",f))
     meta, docs, plain, origin = {}, [], [], {}
     for f in paths:
-        ext = f.suffix.lower()
-        if ext not in (".docx", ".json", ".md", ".txt") or f.name.startswith("~$") or not f.is_file():
+        ext = os.path.splitext(f)[1].lower()
+        if ext not in (".docx", ".json", ".md", ".txt") or basename(f).startswith("~$") or not isfile(f):
             continue
-        name = Path(os.path.relpath(f, base)).as_posix()
+        name = os.path.relpath(f,base).replace(os.sep,"/")
         try:
-            raw = f.read_bytes()
-            files[name] = hashlib.sha256(raw).hexdigest()
+            with open(f,"rb") as handle:
+                raw = handle.read()
+            files[name] = sha256(raw).hexdigest()
             if ext == ".docx":
                 docs.append(name)
                 continue
             text = raw.decode("utf-8-sig")
             if ext != ".json":
                 inputs[name] = text
-                if f.name not in ("task.md","task-instruction.txt","output-requirements.md"):
+                if basename(f) not in ("task.md","task-instruction.txt","output-requirements.md"):
                     plain.append(name)
                 continue
             obj = inputs[name] = json.loads(text)
             if not isinstance(obj, dict):
                 continue
             obj = {**obj.get("input", {}), **obj} if isinstance(obj.get("input"), dict) else obj
-            if meta.get("case_id") and obj.get("case_id", meta["case_id"]) != meta["case_id"]:
-                if not ("case.json" in inputs or "input.json" in inputs):
+            if meta.get("case_id") and obj.get("case_id",meta["case_id"])!=meta["case_id"]:
+                if not {"case.json","input.json"} & inputs.keys():
                     issues.append("多案未分离")
                 del inputs[name]
                 continue
             for field in obj:
-                origin.setdefault(field, f)
+                origin.setdefault(field, name)
             meta = {**obj, **meta}
-            if src.is_file() and src.suffix==".json" and f.parent==base:
+            if manifest and dirname(f)==base:
                 for k in ("material","common_task","common_output"):
                     value = obj.get(k, "")
-                    p = (base / str(value.get("path") if isinstance(value, dict) else value)).resolve()
-                    if p.is_file() and p not in paths and (base in p.parents or p.parent.name=="common"):
+                    p = realpath(join(base,str(value.get("path") if isinstance(value, dict) else value)))
+                    if isfile(p) and p not in paths and (p.startswith(join(base,"")) or basename(dirname(p))=="common"):
                         paths.append(p)
         except (ValueError, OSError) as e:
             issues.append(name+" "+str(e))
@@ -198,18 +233,18 @@ def inspect(src):
     if isinstance(item,str):
         item = {"path":item}
     sha = str(item.get("sha256","")).lower()
-    fn = item.get("filename") or Path(item.get("path","")).name
+    fn = item.get("filename") or basename(item.get("path",""))
     pool = docs or plain
-    select = [n for n in pool if files[n]==sha] or [n for n in pool if Path(n).name==fn]
+    select = [n for n in pool if files[n]==sha] or [n for n in pool if basename(n)==fn]
     if item.get("path"):
-        rel = origin["material"].parent/item["path"]
-        if rel.is_file() and rel.is_relative_to(base) and rel.relative_to(base).as_posix() in select:
-            select = [rel.relative_to(base).as_posix()]
+        rel = os.path.normpath(join(dirname(origin["material"]),item["path"])).replace(os.sep,"/")
+        if rel in select:
+            select = [rel]
     if not fn and not sha:
         select = pool
     field = "paragraphs" if "paragraphs" in meta else "targets"
     if not pool and not fn and isinstance(meta.get(field),list):
-        select = [origin[field].relative_to(base).as_posix()]
+        select = [origin[field]]
     if len(select)!=1 or "多案未分离" in issues:
         issues.append("缺稿或原稿不唯一 "+fn)
     else:
@@ -226,7 +261,7 @@ def inspect(src):
         marks = {}
         try:
             if name in docs:
-                marks = word(base/name, data, add)
+                marks = word(join(base,name), data, add, files[name]==sha)
             elif name.endswith(".json"):
                 for row in meta[field]:
                     if isinstance(row,str):
@@ -242,7 +277,7 @@ def inspect(src):
                 for line in inputs.pop(name).splitlines():
                     if line.strip():
                         add(line)
-        except (KeyError, OSError, ET.ParseError, zipfile.BadZipFile, RuntimeError) as e:
+        except (KeyError, OSError, SyntaxError, RuntimeError) as e:
             issues.append(name+" "+str(e))
         data["directives"] = [p for p,s in ps.items() if re.search(
             r"只读|锁定|不改|逐字|不得|保留|委托|verbatim|unchanged|retain|locked|do not",s,re.I)]
@@ -280,8 +315,7 @@ def inspect(src):
                 prose[i+1] if i+1<len(prose) else None], comments=ids, **anchors(clean(s)))
             if label in str(rule):
                 targets[label]["special"] = True
-    expected = ["E%02d"%i for i in range(1,count+1)] or list(targets)
-    data["expected"] = expected
+    expected = data["expected"] = ["E%02d"%i for i in range(1,count+1)] or list(targets)
     missing = sorted(set(expected)-targets.keys())
     if missing or not targets:
         issues.append("未定位 "+",".join(missing))
@@ -292,13 +326,14 @@ if __name__ == "__main__":
     opts = dict(zip(sys.argv[1::2],sys.argv[2::2]))
     if set(opts) != {"--input","--out"}:
         sys.exit("usage: --input /input --out /app/work")
-    src, out = (Path(opts[k]).resolve() for k in ("--input","--out"))
-    dest = out/"rewrite_index.json"
-    protected = any(p.name.lower()=="output" and p.parent.name.lower()=="app" for p in [out,*out.parents])
-    if protected or out.is_relative_to(src) or (
-            dest.is_symlink() or dest.exists() and dest.stat().st_nlink>1):
+    src, out = (realpath(opts[k]) for k in ("--input","--out"))
+    dest = join(out,"rewrite_index.json")
+    if ("/app/output/" in join(out,"").replace(os.sep,"/").lower() or
+            os.path.normcase(join(out,"")).startswith(os.path.normcase(join(src,""))) or
+            os.path.islink(dest) or os.path.exists(dest) and os.stat(dest).st_nlink>1):
         sys.exit("unsafe work path")
     s = json.dumps(inspect(src), ensure_ascii=False, separators=(",",":"))
-    out.mkdir(exist_ok=True, parents=True)
-    dest.write_text(s, encoding="utf-8")
+    os.makedirs(out,exist_ok=True)
+    with open(dest,"w",encoding="utf-8") as handle:
+        handle.write(s)
     print(s)

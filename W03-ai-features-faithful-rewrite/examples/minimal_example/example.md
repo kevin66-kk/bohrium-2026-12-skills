@@ -1,6 +1,6 @@
 # 独立构造示例
 
-案例 `DEMO` 的数据与引文均为虚构，Vale 不指向真实文献。`case.json` 仅含 `{"case_id":"DEMO"}`。下为 `demo.txt`，首行只读。
+案例 `DEMO` 的数据与引文均为虚构。`case.json` 仅含 `{"case_id":"DEMO"}`。下为 `demo.txt`（UTF-8，LF，末行无换行），首行只读。
 
 ```text
 作者委托：仅改写编号段，各用原语种。E02 已清楚时可原样保留并说明理由。
@@ -60,6 +60,8 @@ Glare can obscure surface cracks (Vale, 2021). In this constructed example, the 
 |E01|合并两次验证目的，直接提出待验问题|低照度下漏检率是否低于 3%，试验未开展|3% 为待验阈值，无实测结果|空引导、目的重报|无|
 |E02|原样保留。首行允许，校准方法与进度已清楚|同一块板分别校准两台相机，尚未开始|仅为方案，无校准记录引述|无|无|
 |E03|Contrast the two lighting conditions in one sentence|In the constructed example, the camera detects the same crack under diffuse light but misses it under glare|Vale (2021) supports only the claim that glare can obscure cracks|Empty lead-in and repeated framing|None|
+
+原稿 SHA-256 17164a217430bbac3a5e7c822e5b6cfdd468b9a1a6d77d5b275f55bfb24b0246
 
 状态为 success，无待核项。
 ```

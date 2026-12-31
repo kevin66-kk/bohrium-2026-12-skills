@@ -1,4 +1,4 @@
-version: "3.0"
+version: "4.0"
 skill: faithful-scientific-rewrite
 runtime:
   harness: DeepSeek Harness
@@ -12,6 +12,7 @@ paths:
   verify: /skills/weekly-skill/scripts/verify_delivery.py
   input: /input
   index: /app/work/rewrite_index.json
+  record: /app/work/run_record.json
   output: /app/output/result.json
   readable: /app/output/faithful_rewrite.md
   diagnostics: stdout

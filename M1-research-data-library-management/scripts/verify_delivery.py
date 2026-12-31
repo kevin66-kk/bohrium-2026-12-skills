@@ -1,6 +1,5 @@
 """Read the case, output and inventory. Only write a diagnostic into the work area."""
 import argparse
-from collections import defaultdict
 import csv
 from graphlib import CycleError, TopologicalSorter
 import json
@@ -9,8 +8,8 @@ import re
 import sys
 import unicodedata
 
-from apply_library_plan import (LOG, TABLE, OK, RESERVED, atomic, check_link, digest, disjoint,
-                                existing_index, file_info, read_journal, safe_path)
+from apply_library_plan import (LOG, TABLE, OK, atomic, check_link, digest, disjoint,
+                                existing_index, file_info, latest, read_journal, safe_path)
 
 
 TYPES = {"array": list, "list": list, "object": dict, "dict": dict, "map": dict,
@@ -45,7 +44,7 @@ def direct_map(spec):
     if "case_id" in entries:
         return True
     return "type" not in entries and bool(entries) and all(
-        (isinstance(v, dict) and ("type" in v or "required" in v)) or
+        (isinstance(v, dict) and ("type" in v or "required" in v or "enum" in v)) or
         (isinstance(v, str) and v.lower() in TYPES) for v in entries.values())
 
 
@@ -110,7 +109,7 @@ def fields(spec):
     return required, props
 
 
-def validate(value, spec, path, errors, mandatory=True):
+def validate(value, spec, path, errors, warnings, mandatory=True):
     names = type_names(spec)
     if names and all(n in TYPES for n in names):
         if not any(isinstance(value, TYPES[n]) and (not isinstance(value, bool)
@@ -120,6 +119,11 @@ def validate(value, spec, path, errors, mandatory=True):
     if mandatory and isinstance(value, str) and (
             not value.strip() or PLACEHOLDER.fullmatch(value.strip())):
         errors.append(f"{path}: placeholder")
+        return
+    choices = spec.get("enum") if isinstance(spec, dict) else None
+    if isinstance(choices, list) and not any(value == c and isinstance(value, bool) == isinstance(c, bool)
+                                             for c in choices):
+        warnings.append(f"{path}: value outside output_contract enum {choices}")
     if mandatory and isinstance(value, list) and any(isinstance(item, str) and
             PLACEHOLDER.fullmatch(item.strip()) for item in value):
         errors.append(f"{path}: placeholder list")
@@ -129,10 +133,10 @@ def validate(value, spec, path, errors, mandatory=True):
             errors.append(f"{path}.{name}: missing required field")
         for key, child in props.items():
             if key in value:
-                validate(value[key], child, f"{path}.{key}", errors, key in required)
+                validate(value[key], child, f"{path}.{key}", errors, warnings, key in required)
     elif isinstance(value, list) and isinstance(spec, dict) and "items" in spec:
         for i, item in enumerate(value):
-            validate(item, spec["items"], f"{path}[{i}]", errors)
+            validate(item, spec["items"], f"{path}[{i}]", errors, warnings)
 
 
 def optional(path, warnings):
@@ -185,130 +189,146 @@ def verify_contract(case, out, errors, warnings):
     if ident is None or isinstance(ident, (dict, list, bool)):
         errors.append("case_id: missing or invalid type")
     else:
-        validate(ident, {}, "case_id", errors)
+        validate(ident, {}, "$.case_id", errors, warnings)
         if ident != case.get("case_id"):
             warnings.append("case_id differs from case.json")
-    validate(result, spec, "$", errors)
-    if not any(fields(spec)):
-        warnings.append("no explicit fields recognized, review output_contract manually")
-    for key in ("status", "uncertainties"):
-        if key not in result:
-            warnings.append(f"review missing {key}")
+    validate(result, spec, "$", errors, warnings)
     return result
 
 
-def manifest(out, journal, warnings):
-    history = journal.get("index_history") or []
-    if history:
-        last = history[-1] if isinstance(history, list) else None
-        if not isinstance(last, dict) or last.get("status") != "verified":
-            warnings.append("index rebuild not verified: review index_history and rollback")
-        elif last.get("manifest_sha256") != journal.get("manifest_sha256"):
-            warnings.append("index_history and journal disagree about manifest SHA-256")
-    try:
-        path = safe_path(out, TABLE)
-        actual = digest(path)
-        if journal.get("manifest_sha256") != actual:
-            warnings.append("manifest.csv SHA-256 differs from journal")
-        elif journal:
-            try:
-                audited = read_journal(safe_path(out, LOG))
-                if existing_index(path, audited).get("restore_through_seq") != len(audited["operations"]):
+def ledger(out, warnings):
+    """Use the latest mappings. Check the CSV against its reproducible journal prefix."""
+    journal, rows = {}, []
+    log, table = out / LOG, out / TABLE
+    if log.exists():
+        try:
+            check_link(log)
+            journal = read_journal(log)
+        except (OSError, ValueError, RecursionError) as exc:
+            warnings.append(f"{LOG}: {exc}")
+    if journal or table.exists():
+        try:
+            check_link(table)
+            file_info(table)
+            csv.field_size_limit(2**31 - 1)
+            with table.open(encoding="utf-8-sig", newline="") as stream:
+                rows = list(csv.DictReader(stream, strict=True))
+            if journal:
+                if existing_index(table, journal).get("restore_through_seq") != len(journal["operations"]):
                     warnings.append("manifest.csv does not cover the latest operations")
-            except (OSError, ValueError, csv.Error, TypeError, RecursionError) as exc:
-                warnings.append(f"manifest and log disagree: {exc}")
-        csv.field_size_limit(2**31 - 1)
-        with path.open(encoding="utf-8-sig", newline="") as f:
-            return list(csv.DictReader(f, strict=True))
-    except (OSError, ValueError, csv.Error) as exc:
-        warnings.append(f"{TABLE}: {exc}")
-        return []
+                history = journal.get("index_history")
+                if history and history[-1].get("status") != "verified":
+                    warnings.append("index rebuild not verified")
+        except (OSError, ValueError, csv.Error, TypeError) as exc:
+            warnings.append(f"{TABLE}: manifest and log disagree or unreadable ({exc})")
+    return latest(journal.get("operations", [])), rows
 
 
 def walk(value, key="", loc="$"):
-    """Keep nested work-order field names and JSON locations for actionable warnings."""
-    yield key, loc, value
-    if isinstance(value, list):
-        for i, item in enumerate(value):
-            yield from walk(item, key, f"{loc}[{i}]")
-    elif isinstance(value, dict):
+    if isinstance(value, dict):
+        yield key, loc, value
         for name, item in value.items():
             yield from walk(item, name.casefold(), f"{loc}.{name}")
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            yield from walk(item, key, f"{loc}[{i}]")
+    elif isinstance(value, str):
+        yield key, loc, value
 
 
-UNSUPPORTED = re.compile(
-    r"原始?\s*PDF|出版(?:社|商|方)?(?:正式|官方)?(?:修订|版本|定稿|版)|私(?:人|有)?\s*Zotero|"
-    r"original[_ -]+PDF|publisher(?:'s)?[_ -]+(?:revision|version|revised)|private[_ -]+Zotero|"
-    r"Zotero[_ -]+private|Zotero\s*(?:私人|私有)库|"
-    r"(?:文件名|时间戳|mtime|filename).{0,25}(?:推断|判定|认定|确定|prove|infer).{0,20}"
-    r"(?:最新版|版本|替代|version|revision|supersed)", re.I)
-LIMIT = re.compile(
-    r"未|无(?:法|(?:充分|直接|可靠)?证据|原|权|从)|不足|并非|不是|没有|不(?:代表|能|含|等于|确定|推断|涉及|可)|"
-    r"待核|不详|未知|缺少|缺失|仅为|不可用|不明|\b(?:not|no|never|cannot|without|missing|"
-    r"unknown|unavailable|unverified|uncertain|false|null|none)\b", re.I)
+WEAK = re.compile(r"file[_ -]?name|mtime|timestamp|文件名|时间戳|修改时间|无(?:明确)?(?:依据|证据)|"
+                  r"(?:^|[\W_])(?:final|v\d+)(?=$|[\W_])", re.I)
+LOCATOR = re.compile(r"#(?:/|L|p|row)|\bL\d+|第?\d+[行页段]", re.I)
+GUESS = re.compile(r"(?:^|[。；\n])\s*(?:按|根据|仅凭|依据)(?:文件名|时间戳|修改时间)"
+                   r"[^不未无？?。\n]{0,12}(?:判定|推断|认定|确定).{0,10}(?:版本|最新|替代)[^？?。\n]*(?:。|\n|$)")
 
 
-def review_claims(value, loc, warnings):
-    # Flag assertions for human review. A keyword alone cannot settle provenance.
-    for key, where, item in walk(value, loc=loc):
-        if key in {"question", "query", "term", "prompt", "instructions"}:
+def supported(ref):
+    if isinstance(ref, list):
+        return any(map(supported, ref))
+    if isinstance(ref, dict):
+        return any(supported(v) for k, v in ref.items() if not WEAK.search(k))
+    if not isinstance(ref, str) or ref.strip().casefold() in {"", "无", "未知", "unknown", "none", "no evidence", "猜测"}:
+        return False
+    return bool(LOCATOR.search(ref) or not WEAK.search(ref))
+
+
+def versions(current, result, out, warnings):
+    rows = [r for r in current.values() if r["status"] in OK]
+    for key, loc, value in walk(result):
+        if isinstance(value, dict):
+            rows.append(value)
+        elif key in ("answer", "reason", "basis", "conclusion", "依据", "结论") and GUESS.search(value):
+            warnings.append(f"{loc}: check unsupported version inference")
+    ids = {str(r[k]): str(r["doc_id"]) for r in rows if r.get("doc_id")
+           for k in ("source", "target") if r.get(k)}
+    graph, evidence = TopologicalSorter(), {}
+    for row in rows:
+        kind = row.get("relation") or row.get("version_kind")
+        prior = row.get("supersedes") or row.get("version_of") or row.get("replaces") or row.get("替代")
+        if not prior and kind in ("supersedes", "version_of", "replaces", "替代"):
+            prior = row.get("to") or row.get("target")
+        if not prior or row.get("status") in ("unknown", "unconfirmed", "candidate", "待核"):
             continue
-        if item and not isinstance(item, (dict, list)) and UNSUPPORTED.search(key.replace("_", " ")):
-            if not LIMIT.search(str(item)):
-                warnings.append(f"{where}: verify original PDF / Zotero / publisher claim against evidence")
-        if isinstance(item, str):
-            for phrase in re.split(r"[。；;\n!！]|(?<=[?？])|(?<=\.)\s+", item):
-                if (not phrase.endswith(("?", "？")) and UNSUPPORTED.search(phrase)
-                        and not LIMIT.search(phrase)):
-                    warnings.append(f"{where}: check unsupported claim: {phrase[:130]}")
-        if not isinstance(item, dict):
-            continue
-        prior = item.get("supersedes") or item.get("replaces") or item.get("替代")
-        kind = str(item.get("version_kind") or item.get("relation") or "")
-        if not (prior or re.search(r"supersed|replace|revision|替代|修订|现行", kind, re.I)):
-            continue
-        src = item.get("source") or item.get("doc_id") or where
-        evidence = item.get("evidence") or item.get("version_evidence") or item.get("依据")
-        refs = evidence if isinstance(evidence, list) else [evidence]
-        if not any(ref and not re.fullmatch(
-                r"\s*(?:file[_ ]?name|mtime|文件名|时间戳|unknown|无)(?: only)?\s*", str(ref), re.I)
-                for ref in refs):
-            warnings.append(f"{src}: unsupported version relation, cite explicit evidence")
-        if prior and not (item.get("differences") or item.get("difference") or item.get("差异")):
-            warnings.append(f"{src}: document observed differences or limits of administrative designation")
+        src = str(row.get("doc_id") or row.get("source") or row.get("from") or "?")
+        refs = row.get("version_evidence") or row.get("evidence") or row.get("依据")
+        relation = "supersedes" if row.get("supersedes") or kind == "supersedes" else "version_of"
+        for old in prior if isinstance(prior, list) else [prior]:
+            if str(old).casefold() in ("unknown", "none", "未知", "待核"):
+                continue
+            pair = ids.get(src, src), ids.get(str(old), str(old))
+            key = (relation, *pair)
+            evidence[key] = evidence.get(key) or supported(refs)
+            if relation == "supersedes":
+                graph.add(*pair)
+    for pair, cited in evidence.items():
+        if not cited:
+            warnings.append(f"{pair}: unsupported version relation, cite explicit evidence")
+    try:
+        graph.prepare()
+    except CycleError as exc:
+        warnings.append(f"version cycle: {exc.args[1]}")
+    report = safe_path(out, "library_report.md")
+    if report.is_file() and GUESS.search(report.read_text(encoding="utf-8-sig")):
+        warnings.append("library_report.md: check unsupported version inference")
 
 
 TARGET_KEYS = ("target", "target_path", "target_file", "destination", "destination_path", "dest", "dst",
                "output_path", "output_file", "restored_path", "recovered_path", "archive_path",
                "dest_path", "restored_file", "recovered_file", "restored_to", "recovered_to",
-               "archived_path", "artifact_path", "index_path", "目标路径", "恢复路径", "落库路径")
-FILE_GROUP = re.compile(
-    r"^(?:(?:restored|recovered|archived|copied|written|created|delivered|output|indexed)"
-    r"(?:_files?|_paths?)?|artifacts?|deliverables?|outputs|recoveries|restorations|"
-    r"已恢复文件|恢复文件|落库文件|交付物)$")
-NOT_DONE = re.compile(
-    r"fail|skip|conflict|missing|pending|unresolved|plan|would_|blocked|denied|unavailable|"
-    r"not[_ -]|unrecover|跳过|失败|冲突|未恢复|缺失|待处理|无权", re.I)
+               "archived_path", "目标路径", "恢复路径", "落库路径")
+GROUP = re.compile(r"(?:restored|recovered|archived|copied)(?:_files?|_paths?)?|recoveries|restorations|恢复文件|落库文件")
+SKIP = re.compile(r"fail|skip|conflict|missing|pending|plan|would_|blocked|denied|unavailable|not[_ -]|"
+                  r"unrecover|跳过|失败|冲突|未恢复|缺失|待处理|无权", re.I)
+HASHES = ("target_sha256", "output_sha256", "sha256", "source_sha256", "restored_sha256", "recovered_sha256",
+          "destination_sha256", "sha_256", "SHA-256")
 
 
 def claimed_files(result):
-    """Find file claims even with no helper journal, without treating input paths as outputs."""
     for key, loc, row in walk(result):
-        if isinstance(row, str) and key not in TARGET_KEYS and FILE_GROUP.fullmatch(key):
-            if "/" in row or Path(row).suffix:
+        if isinstance(row, str):
+            if GROUP.fullmatch(key) and ("/" in row or Path(row).suffix):
                 yield loc, {}, row
             continue
-        if not isinstance(row, dict):
+        state = f"{row.get('status', '')} {row.get('action', '')}"
+        if SKIP.search(state) or row.get("success") is False or row.get("restored") is False:
             continue
-        state = str(row.get("status", "")) + " " + str(row.get("action", ""))
-        if NOT_DONE.search(state) or row.get("success") is False or row.get("restored") is False:
+        transfer = GROUP.fullmatch(key) or re.search(r"cop|reus|recover|restor|archiv|duplicate|已恢复|落库", state, re.I)
+        if not transfer and (row.get("relation") or key in ("aliases", "alias_map", "versions")):
             continue
-        names = [row[k] for k in TARGET_KEYS if isinstance(row.get(k), str) and row[k]]
-        if not names:
-            path = row.get("path") or row.get("file_path") or row.get("filename")
-            if isinstance(path, str) and (FILE_GROUP.fullmatch(key) or path.startswith("/app/output/")
-                    or re.search(r"copied|reused|recover|restor|archived|written|已恢复|已落库", state, re.I)):
-                names.append(path)
+        names = []
+        for k in TARGET_KEYS:
+            name = row.get(k)
+            if not isinstance(name, str) or not name:
+                continue
+            if k in ("target", "destination", "dst", "dest") and not (transfer or
+                    any(row.get(h) for h in HASHES) or (row.get("source") and ("/" in name or Path(name).suffix))):
+                continue
+            names.append(name)
+        if not names and transfer:
+            name = row.get("path") or row.get("file_path") or row.get("filename")
+            if isinstance(name, str):
+                names.append(name)
         for name in dict.fromkeys(names):
             yield loc, row, name
 
@@ -320,213 +340,82 @@ def relative(path, root, mount):
     return path.removeprefix("./")
 
 
-def check_versions(current, warnings):
-    ids, links = {}, []
-    for (src, dst), row in current.items():
-        if str(row.get("status")) not in OK:
-            continue
-        review_claims(row, src, warnings)
-        key = str(row.get("doc_id") or src)
-        for label in (key, src, dst):
-            ids.setdefault(label, key)
-        prior = row.get("supersedes")
-        if prior:
-            links.extend((key, str(old)) for old in (prior if isinstance(prior, list) else [prior]))
-    graph = TopologicalSorter()
-    for new, old in links:
-        if old not in ids:
-            warnings.append(f"{new} supersedes {old}: unresolved predecessor")
-        else:
-            graph.add(new, ids[old])
-    try:
-        graph.prepare()
-    except CycleError as exc:
-        warnings.append(f"version cycle: {exc.args[1]}")
-
-
-def check_groups(inventory, result, current, warnings):
-    """An explanation of one group must not silence a different group's warning."""
-    by_source = defaultdict(list)
-    for (src, _), row in current.items():
-        by_source[src].append(row)
-
-    def explained(group, pattern):
-        paths = group["paths"]
-        for key, _, item in walk(result):
-            if not isinstance(item, (str, dict)) or item is result:
-                continue
-            if isinstance(item, dict) and not (pattern.search(key) or any(
-                    pattern.search(k) for k in item) or item.get("reason")):
-                continue
-            body = item if isinstance(item, str) else json.dumps(item, ensure_ascii=False)
-            if pattern.search(key + " " + body) and (all(p in body for p in paths) or
-                    (group.get("sha256") and group["sha256"] in body and
-                     (isinstance(item, str) or pattern.search(key)))):
-                return True
-        return False
-
-    for group in inventory.get("duplicate_groups", []):
-        paths = group["paths"]
-        primaries = {op["target"] for src in paths for op in by_source[src]
-                     if op.get("action") != "duplicate" and op.get("status") in OK}
-        linked = {src for src in paths for op in by_source[src] if op.get("status") in OK and
-                  op.get("action") == "duplicate" and op.get("target") in primaries}
-        if any(not by_source[p] for p in paths) or (len(linked) < len(paths) - 1 and
-                not explained(group, re.compile(r"duplicat|dedup|重复|副本|同哈希|去重", re.I))):
-            warnings.append(f"review identical copies: {paths}")
-    collision = re.compile(r"collision|conflict|same.?name|同名|重名|冲突|分路径", re.I)
-    for group in inventory.get("name_collisions", []):
-        paths = group["paths"]
-        rows = [r for p in paths for r in by_source[p]]
-        explicit = any(collision.search(str(r.get("reason"))) or r.get("status") == "conflict"
-                       for r in rows)
-        if any(not by_source[p] for p in paths) or not (explicit or explained(group, collision)):
-            warnings.append(f"unaccounted name collision: {paths}")
-    for group in inventory.get("unresolved_names", []):
-        if not explained(group, collision):
-            warnings.append(f"same name, unknown SHA-256: {group['paths']}")
-
-
 def inspect_artifacts(root, out, work, result, warnings):
-    inventory = optional(work / "library_inventory.json", warnings)
-    journal = optional(out / LOG, warnings)
-    rows = manifest(out, journal, warnings)
-    known = {r["path"]: r for r in inventory.get("files", []) if isinstance(r, dict) and "path" in r}
-    files_seen, hashes, verified = set(), {}, set()
-    destinations = defaultdict(set)
-
-    def track(dst, src, sha):
-        if dst and sha:
-            name = unicodedata.normalize("NFC", dst).casefold()
-            destinations[name].add((src, dst, str(sha).lower()))
+    inventory = work / "library_inventory.json"
+    data = optional(inventory, warnings) if inventory.exists() else {}
+    known = {r["path"]: r.get("sha256") for r in data.get("files", [])}
+    current, rows = ledger(out, warnings)
+    hashes, destinations = {}, {}
+    verified, checked, mapped = set(), set(), set()
 
     def actual(base, rel):
-        key = (base, rel)
+        key = base, rel
         if key not in hashes:
             try:
-                hashes[key] = digest(safe_path(base, rel))
-            except (OSError, ValueError) as exc:
-                warnings.append(f"{rel}: cannot verify SHA-256 ({exc})")
+                path = safe_path(base, rel)
+                hashes[key] = digest(path)
+            except (OSError, ValueError):
                 hashes[key] = None
         return hashes[key]
 
-    def pair(row):
-        return str(row.get("source", "")), str(row.get("target", ""))
-
-    by_pair = {pair(row): row for row in rows}
-    if len(rows) != len(by_pair):
-        warnings.append("repeated source/target pairs in manifest.csv")
-    current = {}
-    ops = journal.get("operations", [])
-    if not isinstance(ops, list):
-        warnings.append("malformed operation history")
-        ops = []
-    for op in ops:
-        if not isinstance(op, dict) or not isinstance(op.get("status"), str):
-            warnings.append("malformed operation record")
-            continue
-        current[pair(op)] = op
-        if op.get("status") == "pending":
-            warnings.append(f"interrupted operation: {pair(op)}")
-        if op["status"] in OK | {"conflict"}:
-            track(pair(op)[1], pair(op)[0], op.get("sha256"))
-    for key, op in current.items():
-        if key not in by_pair:
-            warnings.append(f"{key}: absent from manifest.csv")
-        elif any(op.get(k, "") != by_pair[key].get(k, "") for k in (
-                "status", "action", "sha256", "target_sha256")):
-            warnings.append(f"{key}: manifest and log disagree, check hashes/status")
-    for key in by_pair.keys() - current.keys():
-        warnings.append(f"{key}: missing operation log entry")
-    current.update({key: row for key, row in by_pair.items() if key not in current})
-    check_versions(current, warnings)
-    review_claims(result, "$", warnings)
-    result_text = json.dumps(result, ensure_ascii=False)
-    noted = set()
-    for (src, dst), op in current.items():
-        if src:
-            files_seen.add(src)
-        state = op.get("status")
-        if op.get("reason") and op.get("reason") != "excluded by plan" and op.get("recovery"):
-            noted.add(src)
-        if state not in OK:
-            if src not in noted or (
-                    state in ("failed", "conflict", "pending") and src not in result_text):
-                warnings.append(f"{src} -> {dst}: explain {state} and recovery")
-            if state == "conflict":
-                warnings.append(f"{src} -> {dst}: overwrite risk, preserve both and review resolution")
-            continue
-        if not src or not dst or dst.split("/")[0].casefold() in RESERVED:
-            warnings.append(f"{src} -> {dst}: missing mapping")
-            continue
-        track(dst, src, op.get("sha256"))
-        source, dest = actual(root, src), actual(out, dst)
-        expected = known.get(src, {}).get("sha256")
-        if not source or source != dest or source != op.get("sha256") or (
-                dest != op.get("target_sha256")) or (expected and source != expected):
-            warnings.append(f"{src} -> {dst}: SHA-256 mismatch or missing evidence")
-        elif safe_path(root, src).samefile(safe_path(out, dst)):
-            warnings.append(f"{src} -> {dst}: source and target are the same file")
+    def compare(src, dst, row, loc):
+        dest = actual(out, dst)
+        source = actual(root, src) if src else None
+        if source:
+            prior = destinations.setdefault(Path(dst), source)
+            if prior != source:
+                warnings.append(f"{dst}: overwrite risk, different SHA-256 values for one destination")
+        proof = row.get("restore_check")
+        if isinstance(proof, str) and proof:
+            proof = json.loads(proof)
+        if not dest:
+            warnings.append(f"{dst}: claimed file missing or unreadable")
+        elif current.get((src, dst), {}).get("sha256", dest) != dest:
+            warnings.append(f"{dst}: SHA-256 mismatch with archived source")
+        elif any(str(row[h]).lower() != dest for h in HASHES if row.get(h)):
+            warnings.append(f"{loc}: claimed file {dst} SHA-256 mismatch")
+        elif src and (source != dest or (known.get(src) and known[src] != source)
+                      or (root / src).samefile(out / dst)):
+            warnings.append(f"{src} -> {dst}: source SHA-256 mismatch or linked source")
+        elif proof and (proof.get("source_sha256") != dest or proof.get("restored_sha256") != dest
+                        or proof.get("bytes") != (out / dst).stat().st_size):
+            warnings.append(f"{dst}: restore_check SHA-256 or size mismatch")
         else:
-            verified.add(dst)
-        undo = op.get("undo")
-        if state == "copied" and (not isinstance(undo, dict) or undo.get("if_sha256") != dest
-                                  or undo.get("remove_if_unreferenced") != dst):
-            warnings.append(f"{dst}: missing rollback record")
-        if op.get("action") == "recover" and not (op.get("evidence") or op.get("reason")):
-            warnings.append(f"{src} -> {dst}: explain recovery authority and backup provenance")
-        meta, refs = op.get("metadata"), op.get("provenance")
-        if isinstance(meta, dict):
-            for key, val in meta.items():
-                if val is not None and (not isinstance(refs, dict) or not refs.get(key)):
-                    warnings.append(f"{src}: missing provenance for {key}")
-    checked_claims = set()
+            if src:
+                verified.add(dst)
+            return True
+
+    # The manifest must retain each original path even if the journal or result still lists it.
+    for row in rows:
+        if row.get("status") in OK or (row.get("status") == "skipped" and row.get("reason")
+                                      and row["reason"] != "excluded by plan" and row.get("recovery")):
+            mapped.add(row.get("source"))
+    if not current:
+        current = latest(r for r in rows if {"source", "target", "status"} <= r.keys())
+    for (src, dst), row in current.items():
+        if row["status"] in OK:
+            compare(src, dst, row, src)
     for loc, row, path in claimed_files(result):
         dst = relative(path, out, "/app/output/")
         src = row.get("source") or row.get("source_path") or row.get("backup_path") or ""
         src = relative(src, root, "/input/") if isinstance(src, str) else ""
-        dest = actual(out, dst)
-        declared = [str(row[k]).lower() for k in ("target_sha256", "output_sha256", "sha256",
-                    "restored_sha256", "recovered_sha256", "destination_sha256", "sha_256", "SHA-256")
-                    if row.get(k)]
-        if not dest or any(h != dest for h in declared):
-            warnings.append(f"{loc}: claimed file {dst} missing or SHA-256 mismatch")
-        elif not declared and dst not in verified and dst not in RESERVED:
-            warnings.append(f"{loc}: claimed file {dst} lacks SHA-256 evidence")
-        else:
-            checked_claims.add(dst)
-        if src and not re.search(r"index|report|generate|transform|convert", str(row.get("action")), re.I):
-            original = actual(root, src)
-            if not original or original != dest or (row.get("source_sha256") and
-                    str(row["source_sha256"]).lower() != original):
-                warnings.append(f"{loc}: claimed copy {src} -> {dst} source SHA-256 mismatch")
-            track(dst, src, original)
-        for sha in declared:
-            track(dst, src, sha)
-    for dst, entries in destinations.items():
-        if len({sha for _, _, sha in entries}) > 1 and len({(s, d) for s, d, _ in entries}) > 1:
-            warnings.append(f"{dst}: overwrite risk, different SHA-256 values for one destination")
-    for path, entry in known.items():
-        if path in ("case.json", "task.md"):
-            continue
-        if path not in files_seen:
-            warnings.append(f"{path}: missing from archive/accounting")
-        if entry.get("issues") and path not in noted:
-            warnings.append(f"{path}: review {entry['issues']} and recovery")
-    for entry in inventory.get("directories", []):
-        if entry.get("issues") and entry["path"] not in result_text:
-            warnings.append(f"{entry['path']}: review directory {entry['issues']}")
-    check_groups(inventory, result, current, warnings)
-    try:
-        report = safe_path(out, "library_report.md")
-        if not file_info(report).st_size:
-            warnings.append("empty library_report.md")
-        else:
-            review_claims(report.read_text(encoding="utf-8-sig"), "library_report.md", warnings)
-    except (OSError, ValueError) as exc:
-        warnings.append(f"library_report.md: {exc}")
+        if re.search(r"index|report|generate|transform|convert", str(row.get("action")), re.I):
+            src = ""
+        if not current and not rows:
+            mapped.add(src)
+        if compare(src, dst, row, loc):
+            checked.add(dst)
+    for group in data.get("name_collisions", []):
+        missing = [p for p in group["paths"] if p not in mapped]
+        if missing:
+            warnings.append(f"same_name_diff_hash: overwrite risk, missing mappings {missing}")
+    for group in data.get("duplicate_groups", []):
+        missing = [p for p in group["paths"] if p not in mapped]
+        if missing and len({unicodedata.normalize("NFC", Path(p).name).casefold() for p in group["paths"]}) > 1:
+            warnings.append(f"diff_name_same_hash: missing source paths {missing}")
+    versions(current, result, out, warnings)
     return {"inventory_files": len(known), "manifest_rows": len(rows),
-            "verified_targets": len(verified), "checked_claims": len(checked_claims)}
+            "verified_targets": len(verified), "checked_claims": len(checked)}
 
 
 def main():

@@ -1,9 +1,9 @@
 name: research-library-repair
-version: "2.0.0"
+version: "3.0.0"
 runtime:
   interpreter: "Python >=3.9"
   dependencies: "Python standard library only"
-  install: "Mount the UTF-8 skill directory at /skills/weekly-skill"
+  install: "Mount at /skills/weekly-skill"
   network: false
   services: []
   invocation: "python -B"
@@ -20,9 +20,9 @@ entrypoints:
   apply_or_search: /skills/weekly-skill/scripts/apply_library_plan.py
   verify: /skills/weekly-skill/scripts/verify_delivery.py
 resources:
-  source: "Organizer-provided case, task description and actual local materials"
-  bundled: "Original Python helpers, governance guide and illustrative example"
-  filesystem: "Separate roots, single writer, regular files, atomic local rename and hard links within output"
-  storage: "Allow space for selected copies, work inventory, the largest staged file and logs"
-  modes: "stdin JSON mapping, optional --dry-run, --rebuild-index from the journal, --search for read-only queries"
-  limits: "No account access, network, OCR, password recovery, exhaustive document parsing or ACL replication"
+  source: "Organizer's work order and local inputs"
+  bundled: "Original scripts, guide and example"
+  filesystem: "Disjoint roots, single writer, regular files, atomic rename and hard links"
+  storage: "Copies, logs, inventory and one extra largest file"
+  modes: "stdin JSON, --dry-run, --rebuild-index, --search"
+  limits: "No accounts, OCR, decryption, full parsing or ACL replication"

@@ -1,62 +1,62 @@
 # 逐段编辑手册
 
-## 从 Word 找回委托与段落功能
+## 读清委托
 
-核对当前 case_id、source、files 中的 SHA-256 和 inputs 中的原始清单、公共要求。special 是个案原话，核实其适用对象。contract 有额外字段、语言或枚举要求时依约交付。
+核对 case_id、source、files 中的 SHA-256、inputs 中的清单和公共要求。special 只用于明示对象。语言、体裁、范围、锁定项按 Word 与个案要求配置，contract 有字段、语言或状态枚举要求时依约交付。
 
-- paragraphs 按文档顺序存原文，P 号计入空段和表内段。cells 按表、行、列指向原段。先读全部委托、directives 所指段、表头及各行，区分要求逐字不动的文本和允许重述的事实。编号索引表不授权修改表格。
-- targets 用 paragraph_id 找段，context 给前后正文 P 号，只用于连读。yellow 的起止与原词、comments 的 range（起段、起点、止段、止点）以含标号原文计，从 0 起，右端不含。点批注无选区。跨段批注不扩大编辑范围。
-- values、symbols、states 只提示保护对象。citations 每项给引文键、所在句的起止位置，偏移按去掉前置编辑编号的正文计。对照原句分清主张，复查复合引文、缩写、统计区间和自动编号。核对重号、漏号及冲突，不能按出现次序补号。作者指定范围优先，无法确认的段落留待复核。
+- paragraphs 依文档顺序编号，P 号计入空段和表内段。先读委托、directives 所指段及 cells 指向的表头和各行，分清逐字锁与事实锁。编号索引表不授权改表。
+- targets 用 paragraph_id 定位。context 指前后正文，只供连读。yellow 给选区与原词，comments 的 range 给起段、起点、止段、止点。偏移以含标签的原段计，从 0 起，右端不含。点批注无选区，跨段批注不扩大范围。
+- values、symbols、states 和 fidelity_anchors 提示数字、符号、状态与须回看整句的例外或证据。citations 给引文键和所在句起止，按去前置编辑标签的正文计。逐项与原文对照，复查复合引文、缩写、统计区间和自动编号。无提示也要读全段。重号不任选，漏号不顺推。
 
-## 怎样实质改好一段
+## 从问题重建段落
 
-先读上段末句和下段首句，确定本段承接什么、要交代什么。划出原句中各自独有的对象、动作、条件、依据和限度。试着只用这些信息重新起句，再把稿子放回原位朗读。不能把邻段独有的结果、引文或条件搬进来。
+读上段末句和下段首句，确定本段功能。先用一句话说清原段的实质命题，再补齐每句独有的对象、动作、数据、条件、来源和限制。删去“值得注意的是”“这一结果深刻揭示了”等包装，若其中有独有解释，只去包装。把“不仅……而且……”还原为真实的并列、条件或先后关系。避免每段都用同一套总分总。下例均为虚构片段。
 
-**一、合并同一命题的重报。** 对象、指标、基准、方向、时段和证据都相同才合并。把数字嵌回对应组名，让主句直接给出比较。若有另一分母、不同说话人、例外或独立出处，分开交代。以下均为虚构片段。
+### 工程方案
 
-> 样方内，甲种的出苗率为 42%，乙种的出苗率为 31%。换言之，甲种在样方内的出苗率高于乙种。这一结果具有重要意义。
+先找各阶段的输入、拟执行动作、进入下一阶段的必要条件。把愿景里的指标改写成可检验的问题，写清每个值是候选、待冻结、已定还是实测。原稿没给的阈值、顺序或冻结日期不能补。区分“才可启动”和“即可启动”。
 
-可写成“样方内，甲种的出苗率（42%）高于乙种（31%）。”将比较范围放在句首，省去没有新信息的评价。不能加“显著”或推断物种优势。
+> 本方案拟全面推进标定与采集工作。拟先标定探头，漂移低于 0.5 mV 才可采集。值得注意的是，该值为候选值，待预试后冻结。两项工作均未开始。
 
-**二、拆开套式结构，让限定词紧贴所修饰的分句。** 遇到“不仅……而且……”“综上所述”“从宏观视角来看”，辨清并列、先后、条件与推测。空泛结论中若有独有条件，把它移到相应主张旁。用原文具体动作替换“开展……方面的系统性工作”。一长句混合观测与机制时，先报告对象与对照，再单写解释和局限。
+可写“拟先标定探头，漂移低于 0.5 mV 才可采集。该阈值为候选值，待预试后冻结。标定和采集均未开始。”去掉空泛总领，保住严格不等号、两项进度及冻结时点。
 
-> 本方案不仅拟开展探头校准工作，而且拟在漂移小于 0.5 mV 后开展采集工作。值得注意的是，以上工作尚未实施。
+授权保留时先看原句是否已直接说明技术路线与未开展状态。若清楚且无冗余，照录整段，strategy 写授权来源和保留理由。正文不得写“同原文”。
 
-“本方案拟先校准探头，待漂移小于 0.5 mV 后再采集。两项工作均未实施。”不能写成“校准后即可采集”。
+### 实证结果与讨论
 
-**三、按原语种写成期刊正文。** 中文让原对象领起动作，避免连续“对……进行”。英文优先使用具体主语和限定动词，长名词串改成分句。删掉 plays a pivotal role、delve into 或 underscores the multifaceted 等包装后，读者应能直接看出谁提供何种证据。不要机械套用主动语态，未知施事保持未知。C03 的正文、说明和表格均用英文，保留引语原语种。
+逐项对照组别、时期、统计量、比较对象、方向、显著性和出处。全部相同才合并重复报告。把数字嵌回组名，仅对同向且同基准的项目共用谓语。反向、未显著和未测各自写明，“未检出显著差异”不能缩成“相同”。
 
-> It is important to note that the interviews we plan to conduct may shed light on participants’ accounts of switching (Day, 2020). The planned analysis of the sequence may shed light on what happens on the next turn (Rao, 2022).
+> 甲地株高高于乙地，也就是说，乙地植株较矮。甲地叶面积低于乙地。甲地株高的离散度低于零模型中位数，叶面积的离散度也低于零模型中位数，但种子质量例外，其离散度高于该中位数。
 
-“Planned interviews may reveal how participants describe a switch (Day, 2020). The proposed sequence analysis may show what happens in the next turn (Rao, 2022).” 两种证据分别起句，各有独立用途和限定。
+可写“与乙地相比，甲地植株较高，叶面积较小。在甲地，株高和叶面积的离散度均低于零模型中位数，种子质量的离散度则高于该中位数。”例外紧跟它修正的比较。逐一反查数值、单位、正负号、分母及精度，同值不同事件要分别保留。讨论先写观察，再写可能解释与证据缺口。相关、相容、提示、支持、证实不可随意互换。
 
-**四、识别已清楚的原句。** 原句已直接写清操作、对象与尚未开展状态，且没有委托要求解决的残留问题时，先比较备选句是否真有改善。仅换同义词且获准不改，就逐字复制原段，在策略栏写“原样保留”或 “Retained unchanged”，指出授权来源和已写清的内容。别用“同原文”代替正文。
+### English journal prose
 
-## 交稿前逐号核对
+Use a concrete subject and a finite verb. Cut empty framing such as *delve into*, *pivotal*, *multifaceted*, *underscores* and *it is worth noting that*. Replace *not only … but also …* with the actual relation. Keep quotations and locked terms intact. In an English manuscript, write the checks and notes in English too.
 
-从原稿到成稿找每条独有信息的落点，再反过来给成稿每个断言找原文依据。相邻目标用各自成稿连读。每条引文先遮住其他句，读其紧邻分句，确认还是同一作者支持同一主张。合并后把主张拆回去读，检查否定和共同前提是否仍适用于原来各项。相同数值分属两次事件时逐次保留，逐一核对正负号、精度、单位、阈值与分母。
+> It is worth noting that the planned interviews may shed light on how participants explain a switch (Day, 2020). The proposed analysis of the sequence may shed light on how the next speaker responds (Rao, 2022).
 
-|稿件|重点复核|
-|---|---|
-|概念或可行性报告|逐阶段对应前置条件、拟做事项、拟验指标、候选值与冻结时点。“拟验证能否达到”不能写成保证达标。|
-|生态论文|逐性状配对组别与升降，分清组间差异与相对零模型的偏离。让种子质量等例外紧贴对应比较。只在原观察范围内陈述，机制仍用原有的推测力度。|
-|研讨课研究|区分拟采集材料、参与者自述、互动序列及构造示例。下一轮发生的行为不证明上一位发言者的动机。构造对话不能当实录，单课情境不能外推。|
+“Planned interviews may reveal how participants explain a switch (Day, 2020). The proposed sequence analysis may show how the next speaker responds (Rao, 2022).”
 
-## 一份数据，两份交付
+Keep proposals prospective. A self-report tells us what a participant says. An interactional sequence can show the order of turns. Neither alone establishes motive. Label a constructed or illustrative example before the exchange and retain any disclaimer about recordings or frequency. Preserve the sample, course, site and limits on generalization. Keep each citation beside its own clause. If merging obscures attribution, use separate sentences.
 
-默认结构见 `/skills/weekly-skill/examples/minimal_example/example.md`。两份文件从同一组记录生成，避免手抄第二份。按原段序给正文，去编辑标签，保留必要原文编号。Markdown 以案例号为标题，各段用 `## E01` 这类标题，标题下只放完整替换正文，再以二级标题引出六列表。表内竖线转义，表后列状态与未决项。
+## 双向复核与交付
 
-核对表每项按以下六键顺序写成单行，勿笼统填“保真”。
+从原稿逐句找到独有信息的落点，再给成稿的每个断言找依据。遮住其他分句，只读引文和相邻主张，核实作者、年份、编号与支持内容。把合句拆回去，逐项检查共同前提和否定范围。连读相邻成稿，不借用邻段独有的条件、引文或结果。
+
+同一组记录生成两份文件。按原段序写 result.replacements，每项 id、paragraph_id、text。text 是去掉编辑标签的完整单段，保留必要的原文序号和引语。无标题、评语、括号批注、删改标记或省略号。顶层 evidence 每段一项，含 id、source、paragraph_id、anchor（原文连续短引）。result.fidelity_checks 每号一行。
 
 |键|填写要点|
 |---|---|
-|id|与替换段同号|
-|strategy|原来哪里难读，如何拆合、重排，或保留授权与理由|
-|facts|逐对象列核心数值、条件、方向、例外、研究阶段|
-|evidence|引文键及其主张，观察、自述、解释或示例的界限与适用范围|
-|removed|具体删掉的套语或哪项重报，未删写明无|
-|risk|确需核实的原句歧义、锁或缺件及其影响，确无写无|
+|id|原编号，与正文、依据一一对应|
+|strategy|哪处如何拆合或重排，原样保留须指出授权和具体理由|
+|facts|逐对象核实数值、条件、基准、方向、例外与研究状态|
+|evidence|逐条列引文键及所支持的主张、证据类型、力度与适用范围|
+|removed|指出删掉的具体套语或重报命题，未删写无|
+|risk|未报告、歧义或待复核事项及影响，确无写无|
 
-顶层 evidence 按 id 记录 source、paragraph_id、anchor（原段短引），可加批注号。复现时记录输入和输出哈希、配置、实际可见的模型版本与随机设置、过程和异常，未知记未披露，契约不容附加字段时另存工作目录。
+Markdown 用案例号作标题，用 `## E01` 等二级标题隔开各段，标题下只有正文。另起二级标题写同序六列表，转义表内竖线，表后列原稿 SHA-256、status 与未决项。
 
-全部确认才报 success。只完成部分用 partial，缺稿无法判断用 undetermined，解析或执行失败用 failed。哈希冲突须先核实版本。缺稿交空列表，uncertainties 列出所缺文件、受影响编号及无法核对的事项，勿拿题面摘要代写。体检器只核默认格式，未决项如实保留，不能为消警恢复冗词或虚构内容。
+逐号完成才报 success，部分可交用 partial，缺稿无法判断用 undetermined，解析或执行失败用 failed。哈希不符先核实版本。缺稿交空列表，uncertainties 列所缺文件、受影响编号及后果，不据摘要代写。体检只查默认格式和部分词面差异，疑点回读原稿，勿为消警恢复冗词。
+
+复验后单独在工作目录记 case_id、input_sha256（直接取 files）、output_sha256（对两份最终文件用 hashlib.sha256(path.read_bytes()).hexdigest()）、语言与范围、脚本命令、模型版本与随机设置、过程、异常、诊断和 status。不可见项记未披露。诊断由运行方捕获，体检器只读。

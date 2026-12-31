@@ -1,33 +1,36 @@
 ---
 name: faithful-scientific-rewrite
-description: 按 Word 编号、高亮和原生批注，在限定段内重组中英文科研稿的重复、套语与机械结构，保护事实、引文落点和论断力度，交付可粘贴整段与逐号保真核对表。
+description: 按 Word 编号、黄标和批注改写中英文科研稿，重组套语、重报与机械排比，保护事实、研究状态、引文归属和论断力度，交付可粘贴整段与逐号保真核对表。
 ---
 
-## Step 1 只读定位
+## 1 只读定位
 
 ```sh
 python -B -S -X utf8 /skills/weekly-skill/scripts/inspect_docx_rewrite.py --input /input --out /app/work
 ```
 
-通读输出与 `/skills/weekly-skill/references/faithful-rewrite-guide.md`。索引只存于 `/app/work/rewrite_index.json`，显示截断时分段读全。核实 inputs、special、contract、哈希和 issues。按 Word 委托对齐 targets 与原段、批注、黄标、锁定表和上下文。固定案 E01–E08，开发案另有 E09，自备稿按实。仅改授权编号段，黄标定位症结，未编号段和表格只读，逐字锁不动。
+通读索引与 /skills/weekly-skill/references/faithful-rewrite-guide.md。显示截断则分段读全 /app/work/rewrite_index.json。核实 case_id、files 哈希、inputs、special、contract、issues。按 Word 委托把 targets 对回原段、批注、黄标、锁定表及上下文。固定案 E01–E08，开发案另有 E09，自备稿按实。仅改授权编号段，黄标定位问题，段内可调衔接。表格和未编号段只读，逐字锁不动。
 
-## Step 2 按命题重写，直接交付
+## 2 逐段重写
 
-每段先找独有信息，再围绕本段要回答的问题重新组织。合并同一趋势的反复报告，共同条件前置，例外紧随比较。拆开挤在一起的步骤、证据和解释。把抽象拔高与机械排比换成原有对象、动作和指标。读回前后段，若仍在重报同一趋势或只换了同义词，重排主干。获准且已清楚时（如 C01 E01）逐字交回全文，注明原样保留和具体理由。
+读出本段要回答的问题。圈出每句独有的条件、对象、证据与限制，核读 fidelity_anchors 原句。批注里的解释或举例未经授权不写入正文。由具体动作或发现起笔，重排主干，合并同义重报，拆开不同证据，删净空泛拔高。接回上下段，若只换了近义词或还需读者猜比较对象，重写。
 
-中文用紧凑期刊语体，英文用自然学术英语，C03 全程英文。逐项反查原稿与成稿：
+- 方案按步骤、启动条件、拟验问题及验收值何时冻结写，待验不写成达标。获准且已清楚的首段（如 C01 E01）逐字交回，在表中注明授权和“原文已直接交代路线与未开展状态，无冗余包装，原样保留”。
+- 实证逐性状核对组别、方向、显著性与种子质量等例外。分清组间比较与零模型基准。机制保留原推测力度。
+- 英文用简洁期刊散文，C03 全英文。分开研究方案、构造示例、访谈自述与实际互动序列。按原样本与场景限定推论。
 
-1. 分清概念路线、拟验证、待冻结值、构造示例、实测及机制解释。保住阶段顺序和启动条件。
-2. 每条引文随原主张移动，拆合后仍紧贴所支持的分句。
-3. 数字、符号、单位跟原对象。逐性状对方向、基准、种子质量例外和零模型。
-4. 分开自述与互动序列。保留共同前提和否定范围，相关不改因果，局部不推普遍。
+原稿与成稿双向逐项核对数字、单位、术语、前提、否定和因果。每条引文紧随原主张分句，合句后逐条回读。
 
-从同一份数据直接写 UTF-8 的 `/app/output/result.json` 和 `/app/output/faithful_rewrite.md`（目录不存在则创建）。按输入契约交 case_id、result、evidence、status、uncertainties。result.replacements 按 id、paragraph_id、text 给可粘贴纯正文，result.fidelity_checks 逐号给六栏：编号、策略或保留理由、事实与状态、引文与证据边界、删除的冗余、待核风险。顶层 evidence 定位到文件、段号和原文短引。格式见 `/skills/weekly-skill/examples/minimal_example/example.md`。缺件或冲突仅交可确认部分，列明影响，勿补造。
+用同一组记录生成 UTF-8 的 /app/output/result.json 与 /app/output/faithful_rewrite.md，按需建目录。交 case_id、result、evidence、status、uncertainties。按 /skills/weekly-skill/examples/minimal_example/example.md 逐号配齐三项。
 
-## Step 3 只读体检
+- result.replacements 写 id、paragraph_id、text。整段可直接粘贴，不夹编号标签、评语、批注、删改痕迹或省略号。
+- result.fidelity_checks 一段一行，写编号、结构改动或保留理由、锁定事实与状态、引文落点与证据边界、具体删冗、未报告或待复核项。
+- evidence 给文件、段号和原文短引。缺件或冲突仅交可确认部分，注明影响。
+
+## 3 只读体检与留档
 
 ```sh
 python -B -S -X utf8 /skills/weekly-skill/scripts/verify_delivery.py --out /app/output --work /app/work
 ```
 
-读终端 errors 和 warnings。回查原句，确有问题才同步修正两份并复验。疑点留在 uncertainties。按 `/skills/weekly-skill/environment/resources.yaml` 记可见设置和复核结果。通过仅表示未发现对应问题，保真仍须逐句复核。
+回查 errors、warnings，确有问题才同步修正并复验。无告警仍须核对语义。按手册与 /skills/weekly-skill/environment/resources.yaml 在 /app/work/run_record.json 留存实际输入输出 SHA-256、设置、过程、诊断与最终状态。
