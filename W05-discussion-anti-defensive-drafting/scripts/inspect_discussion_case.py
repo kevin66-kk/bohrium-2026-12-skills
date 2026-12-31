@@ -1,5 +1,4 @@
 """Build an offline, source-addressable reading index. Never edit the input."""
-import argparse
 from collections import defaultdict
 import hashlib
 import json
@@ -10,8 +9,11 @@ from pathlib import Path, PurePosixPath
 
 
 def normal(text):
-    text = unicodedata.normalize("NFKC", text).translate(str.maketrans("−﹣–—", "----"))
+    if not text.isascii():
+        text = unicodedata.normalize("NFKC", text).translate(str.maketrans("−﹣–—", "----"))
     # In inverse units the exponent is not an interval endpoint.
+    if "-1" not in text:
+        return text
     return re.sub(r"([μmunpk]?(?:g|mol))\s*[·⋅ ]\s*([mμ]?L|kg|h)\s*\^?-1(?!\d)", r"\1/\2", text, flags=re.I)
 
 
@@ -28,7 +30,7 @@ def canon(token):
 
 NUM = r"[+\-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[Ee][+\-]?\d+)?"
 UNIT = (r"(?:个?百分点|percentage points?\b|[%‰]|(?:[μmunpk]?g|[μmun]?mol|[mμ]?L|kg)(?:[/·](?:[mμ]?L|kg|g|h))?(?![a-z])"
-        r"|小时|分钟|天|周|个月|次|组|批|例|份|人|(?:h|min|minutes?|days?|weeks?|months?|hours?|ms|seconds?)\b)")
+        r"|小时|分钟|天|周|个月|次|组|批|例|份|人|张|毫米|(?:h|min|minutes?|days?|weeks?|months?|hours?|ms|seconds?)\b)")
 VALUE = re.compile(r"(?<![A-Za-z0-9.])(" + NUM + r")\s*(" + UNIT + ")?", re.I)
 CI = r"(?:置信区间|可信区间|四分位(?:距|数?间距|数范围)|误差(?:范围|区间)|区间|范围|CI\b|CrI\b|IQR\b|interval|range)"
 PAIR = re.compile(
@@ -86,7 +88,7 @@ TAGS = {
 }
 UNVERIFIED = re.compile(r"待核|未核|待(?:作者)?确认|待查|存疑|疑问|疑虑|未经证实|未经核实|未确认|会不会|猜测|无据|无依据|未证实|未获证实"
                         r"|unverified|unconfirmed|unchecked|open.question|to.(?:verify|check)|pending|speculat|unsupported|not.verified", re.I)
-PROPOSAL = re.compile(r"建议|可考虑|设想|proposal|suggestion|recommendation", re.I)
+PROPOSAL = re.compile(r"建议|可考虑|设想|proposal|suggestion|recommendation|\b(?:authors?|we) recommends?\b", re.I)
 PLAN = re.compile(r"拟[于在将开展]|将[在于采用比较开展]|下一步|后续|未来研究|(?<!按)计划(?!内)|(?<![a-z])plans?(?![a-z])|next.steps?|future.(?:work|stud|research)|we will", re.I)
 CONFIRMED = re.compile(r"已(?:证实|确认|核实|知|验证)|记录支持|有据|有依据|实测|研究记录|确证|事实|真实(?:边界|局限)"
                        r"|verified|confirmed|documented|established|evidence.backed|supported|facts?\b", re.I)
@@ -119,27 +121,27 @@ BOUNDARY = {
     "population": r"未(?:覆盖|涉及|纳入|包括)|纳入范围|局限于|限于|仅(?:纳入|限|涵盖|包括|覆盖|涉及)|restricted to|limited to|excluded|only included|did not include|only .{0,60}eligible|(?:for|among|in) [a-z -]+ (?:with|containing) exactly\b",
     "unadjusted": r"未(?:校正|调整)|did not adjust|not adjusted|unadjusted",
     "uncompared": r"未(?:做|开展|进行|检验|比较).{0,18}(?:差异检验|效应差异|两两比较|交互作用)|no pairwise|(?:did not|without) (?:conduct(?:ing)? )?pairwise",
-    "test_conditions": r"只在.{1,20}(?:下|中|条件)|仅使用上述|仅在.{1,10}条件|只测试了|仅测试了|只测了|仅考察了",
+    "test_conditions": r"只在.{1,20}(?:下|中|条件)|仅使用上述|仅在.{1,10}条件|只测试了|仅测试了|只测了|仅考察了|used only|only used|tested only|only tested",
     "measurement": r"未(?:直接)?(?:测量|测定|测得|记录|评估|收集)|没有(?:直接)?测|仅测|测量口径|自报|self[- ]report|(?:not|never) (?:directly )?(?:measure|record|assess|collect)|measured only",
-    "validation_scope": r"未(?:验证|复核)|未作验证|仅(?:验证|复核)|(?:放大|验证).{0,10}仅|验证范围|validation (?:only|covered)|only .{0,20}(?:validated|verified)",
+    "validation_scope": r"未(?:验证|复核)|未作验证|[仅只](?:验证|复核)|(?:放大|验证).{0,10}[仅只]|验证范围|validation (?:only|covered)|only .{0,20}(?:validated|verified)",
     "power": r"功效|把握度|检验效能|\bpower(?:ed)?\b",
 }
 NEGATIVE = (r"阴性|未(?:曾|能)?(?:见|检出|发现|观察到|显示|达到|达|获).{0,16}(?:差异|显著|统计|关联|改善|变化|增加|下降|效应|终点|标准|目标|阈值|效果)"
             r"|无(?:明显|显著|统计学意义|统计).{0,6}差异|差异(?:无|不具)统计|不显著|无统计学意义|无显著|未达标"
             r"|\b(?:null result|null finding|non[- ]?significant|not (?:statistically )?significant|did not (?:differ|reach|meet|detect)|failed to (?:reach|meet|detect)|"
-            r"no (?:evidence of (?:a |an )?)?(?:statistically )?(?:significant |detectable |clear |reliable )?(?:difference|change|effect|association|reduction|improvement)|not met)\b")
+            r"no (?:evidence of (?:a |an )?)?(?:statistically )?(?:significant |detectable |clear |reliable )?(?:between[- ]group )?(?:difference|change|effect|association|reduction|improvement)|not met)\b")
 UP = r"高于|更高|升高|上升|增加|提高|增多|延长|大于|多于|(?<!最)高出|比[^，。；]{1,12}高|higher|greater|increas|longer|rose|above"
 DOWN = r"低于|更低|下降|减少|降低|缩短|小于|少于|低出|比[^，。；]{1,12}低|lower|less than|smaller|decreas|shorter|reduc(?:ed|tion)|fell"
 GROUP = re.compile(
     r"(?:试验|实验|干预|处理|常规|标准|安慰剂|空白|基线|参照|对照|暴露|训练|验证|提示|比较|观察|启用|未启用|[甲乙丙丁A-Z])组|[甲乙丙丁A-Z]厂"
     r"|\b(?:group|site|plant|arm|factory|cohort)\s+[A-Z0-9]\b|\b(?:test|treatment|control|experimental|comparison|reference|intervention|placebo|usual care|standard|trained|untrained|exposed|unexposed) (?:group|arm|cohort)\b", re.I)
-STAGE = re.compile(r"(?:第?[一二三四五\d]+阶段|阶段[一二三四五\d]+|(?:独立|外部|放大|内部|主)验证|主分析|主试验|筛选阶段|[甲乙丙丁A-Z]厂"
-                   r"|(?:stage|phase|site|plant|factory)[_ ](?:[\divx]+|[A-Z])\b|(?:independent|external|internal|primary) (?:validation|analysis))", re.I)
+STAGE = re.compile(r"第?[一二三四五\d]+阶段|(?:阶段|亚组)[一二三四五\dA-Z甲乙丙丁]+|(?:独立|外部|放大|内部|主)验证|主分析|主试验|筛选阶段|[甲乙丙丁A-Z](?:厂|馆|站|线|院|亚组)"
+                   r"|\b(?:stage|phase|site|plant|factory|subgroup)[_ ](?:[\divx]+|[A-Z])\b|screening|(?:independent|external|internal|primary) (?:validation|analysis)", re.I)
 SAMPLE = re.compile(r"(?:(?<![a-z])n\s*[:=]|样本量(?:为|是|[:=])?|各(?:有|含|纳入)?|共纳入|sample size (?:of |was )?)\s*(\d+)"
                     r"|(?<![\d.])(\d+)\s*(?:个?(?:独立)?(?:批次|样本|班级|站点|周期|车间|工厂)|名|位|例|人|份|条线|件|台|所"
-                    r"|个(?!百分点|月|小时)|(?:independent )?(?:participants|patients|samples|sites|trials|subjects|units|batches|records|students|items|plots|runs|schools|lines|devices|teams|documents|warehouses)\b)", re.I)
-PVAL = re.compile(r"(?<![a-z])p(?:[-_ ]?value|值)?\s*([<>=≤≥]=?)\s*(" + NUM + ")", re.I)
-POINT_KEY = re.compile(r"(?:estimate|difference|effect|mean|median|delta|point|rate|点估计|差值|均值|效应量|中位数)$", re.I)
+                    r"|个(?!百分点|月|小时)|(?:(?:independent|new) )?(?:participants|patients|samples|sites|trials|subjects|units|batches|records|students|items|plots|runs|schools|lines|devices|teams|documents|warehouses|queries)\b)", re.I)
+PVAL = re.compile(r"(?<![a-z])p(?:[-_ ]?value|值)?\s*([<>=≤≥为]=?)\s*(" + NUM + ")", re.I)
+POINT_KEY = re.compile(r"(?:estimate|difference|effect|mean|median|delta|point|rate|点估计|差值|均差|均值|效应量|中位数)$", re.I)
 
 
 def boundary_concepts(text):
@@ -169,7 +171,7 @@ def sample_sizes(text):
 
 
 def p_values(text):
-    return [{"≤": "<=", "≥": ">="}.get(m[1], m[1]) + canon(m[2]) for m in PVAL.finditer(normal(text))]
+    return [{"≤": "<=", "≥": ">=", "为": "="}.get(m[1], m[1]) + canon(m[2]) for m in PVAL.finditer(normal(text))]
 
 
 def interval_type(text):
@@ -229,7 +231,7 @@ def fact_details(row):
     scope = row.get("context", "")
     full = " ".join((scope, text, loc))
     nums = row.get("numbers", [])
-    stage = STAGE.search(full)
+    stage = STAGE.search(text) or STAGE.search(full)
     size, pv = sample_sizes(text), p_values(text)
     if re.search(r"^(?:n|n_.*|sample[_ ]?size|样本[量数]|.*(?:人数|例数|批次数))$", key, re.I) and nums:
         size = nums[:1]
@@ -237,14 +239,16 @@ def fact_details(row):
         pv = p_values("p" + ("" if re.match("[<>=≤≥]", text) else "=") + text)
     band = interval_type(key + " " + text) or (interval_type(scope) if row.get("intervals") else None)
     points = []
-    if POINT_KEY.search(key) or key.endswith("均差"):
+    if POINT_KEY.search(key):
         points = nums[:1]
-    elif nums:
+    elif nums and not re.search(BOUNDARY["power"], text, re.I):
         point_pattern = (r"(?:差值?|均值|中位数|点估计|估计值|比例|率|比值|高出|降低|增加|下降|为|"
                          r"\b(?:mean|median|estimate|difference|effect|by|was|were|of))\s*(?:为|是|[=:]|of|was)?\s*(" + NUM + r")")
-        points = [canon(m[1]) for m in re.finditer(point_pattern, normal(text), re.I)
-                  if canon(m[1]) in nums and canon(m[1]) not in size and
-                  not re.match(r"\s*%\s*(?:CI|置信区间)", normal(text)[m.end():], re.I)]
+        # Mask intervals and tests by position, even when an endpoint equals the estimate.
+        clean = PAIR.sub(" ", PVAL.sub(" ", normal(text)))
+        points = [v for m in re.finditer(point_pattern, clean, re.I)
+                  if (v := canon(m[1])) in nums and v not in size
+                  and not re.match(r"\s*%\s*(?:CI|置信区间|confidence)", clean[m.end():], re.I)]
         if row.get("intervals") and not points:
             ends = {x for a, _, b in row["intervals"] for x in (a, b)}
             points = [v for v in nums if v not in ends and v not in size and v not in {"90","95","99"}
@@ -276,7 +280,8 @@ def worksheet(anchors):
         if status == "待核":
             questions.append(dict(row, warning="待核，禁写成缺陷、猜测性免责或既定计划"))
         elif status in ("计划候选", "建议"):
-            if re.search(r"合作者|co[- ]?author|collaborator|reviewer|审稿人", context, re.I) and not re.search(r"已采纳|approved|(?<!合)作者(?:计划|下一步|建议)|\bauthors?\b", context, re.I):
+            if re.search(r"合作者|co[- ]?author|collaborator|reviewer|审稿人", context, re.I) and not re.search(
+                    r"已采纳|(?<!not )\bapproved\b|(?<!合)作者(?:计划|下一步|建议)|(?<!co[- ])\bauthors?\b", context, re.I):
                 continue
             if status == "建议" and not re.search(r"作者|课题组|团队|我们|authors?|we recommend", context, re.I):
                 continue
@@ -399,8 +404,15 @@ class Index:
                 parts = re.split(r"(?<=[。；;])|(?<=[.!?])\s+(?=[A-Z])", line)
             else:
                 parts = [line]
+            # A row can name its site once, then report estimates in separate sentences.
+            site = ""
             for part in parts:
-                self.anchor(src, f"{loc}:L{n}", part, context)
+                labels = STAGE.findall(part)
+                if labels:
+                    site = ""
+                self.anchor(src, f"{loc}:L{n}", part, (context + " " + site).strip())
+                if not mixed and len(labels) == 1:
+                    site = labels[0]
 
     def material(self, src, loc, name, content):
         name = declared_path(name)
@@ -453,7 +465,7 @@ class Index:
         labels = [str(v) for k, v in data.items() if re.fullmatch(
             r"(?:source[_ -]?)?(?:state|status|type|kind|label)|source|provenance|来源|状态|性质|类型|来源状态|标签", k, re.I) and isinstance(v, str)]
         labels += [f"{k}={v}" for k, v in data.items() if evidence and isinstance(v, str) and re.fullmatch(
-            r"stage|phase|site|plant|group|arm|control|comparator|outcome|endpoint|metric|unit|measure|阶段|名称|产线|厂|组别|对照|终点|指标|单位", k, re.I)]
+            r"stage|phase|site|plant|subgroup|group|arm|control|comparator|outcome|endpoint|metric|unit|measure|阶段|名称|产线|厂|组别|亚组|对照|终点|指标|单位", k, re.I)]
         scope = " ".join(filter(None, [scope] + labels))
         bounds = [next((str(v) for k, v in data.items() if p.search(k) and re.fullmatch(NUM, str(v))), "") for p in (LOW, HIGH)]
         if all(bounds):
@@ -625,6 +637,8 @@ def inspect(source, work):
 
 
 if __name__ == "__main__":
+    import argparse
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)

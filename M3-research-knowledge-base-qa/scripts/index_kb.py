@@ -17,12 +17,10 @@ import unicodedata
 import zipfile
 from collections import Counter, defaultdict
 from html.parser import HTMLParser
-from itertools import combinations
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from verify_delivery import contract_fields, reject_constant, version_rank
-from workorders import SOURCE, checklist, classify_controls, key, unique
+from verify_delivery import contract_fields, reject_constant
 
 
 TEXT = set(("txt md markdown mdx rst log tex json jsonl ndjson csv tsv yaml yml htm html "
@@ -30,7 +28,7 @@ TEXT = set(("txt md markdown mdx rst log tex json jsonl ndjson csv tsv yaml yml 
 VERSION = re.compile(
     r"(?<![a-z])(?:v(?:er(?:sion)?)?[. _-]?\d+(?:\.\d+)*|rev(?:ision)?[. _-]?\d+|"
     r"final|draft|revised|preprint|published|accepted|latest|old|new)(?![a-z])|"
-    r"第\s*\d+\s*版|版本[ _-]?\d+(?:\.\d+)*|初稿|草稿|定稿|最终版?|终稿|修订(?:版|稿)?|旧版|新版|存档版", re.I)
+    r"第\s*\d+\s*版|初稿|草稿|定稿|最终版?|终稿|修订(?:版|稿)?|旧版|新版|存档版", re.I)
 COPY = re.compile(r"(?<![a-z])(?:copy|backup|duplicate)\s*\d*|副本\s*\d*|备份|\(\d+\)$", re.I)
 ADMIN = re.compile(r"version|revis|administrative|current|supersed|replac|canonical|preferred|"
                    r"alias|duplicate|版本|行政|管理|主版|别名|替代|取代|作废|沿用|采信|以.+为准|副本", re.I)
@@ -38,7 +36,7 @@ CONTROL = re.compile(
     r"^(?:case\.json|task\.md)$|(?:^|[._\s-])(?:tasks?|work[_ -]?orders?|questions?|queries|"
     r"query|searches|search[_ -]?(?:terms?|requests?|tasks?|list)|prompts?|instructions?|"
     r"output[_-]?contract)(?:[._\s\d-]|$)|^search\.\w+$|"
-    r"工单|任务书|任务说明|问题清单|检索式|检索任务|问答任务|^(?:问题|检索|问答|任务)[._]", re.I)
+    r"工单|任务书|任务说明|问题清单|问题表(?:[._\s-]|$)|检索式|检索任务|问答任务|^(?:问题|检索|问答|任务)[._]", re.I)
 FIELD = re.compile(
     r"""^\s*(?:[-*]\s*)?["']?(title|authors?|year|date|doi|id|doc_?id|source|url|journal|"""
     r"""tags?|aliases|alias|version|status|标题|作者|年份|来源|别名|版本)["']?\s*[:=：]\s*(.+?)\s*$""", re.I)
@@ -48,7 +46,7 @@ PATH_KEYS = set("path file filepath filename relativepath relpath sourcepath sou
                 "actualfile actualfilename realfile newfilename canonicalfilename currentfile "
                 "targetfile targetfilename target relfile relativefilepath resolvedpath canonicalname "
                 "canonical newname aliasof actualrelativepath libraryfile storedfilename "
-                "文件 文件名 文件路径 相对路径 路径 原路径 新文件名 目标路径 实际路径".split()) | SOURCE
+                "文件 文件名 文件路径 相对路径 路径 原路径 新文件名 目标路径 实际路径".split())
 ALIAS_KEYS = set("alias aliases aliasname alternatenames formername originalname oldname "
                  "oldfile oldfilename originalfilename filenamealias filenamealiases aliasfilename "
                  "aliaspath aliasfile oldpath alternatefilename 别名 旧名 原名 旧文件名 文件别名".split())
@@ -67,6 +65,14 @@ META_KEYS = PATH_KEYS | ALIAS_KEYS | VER_KEYS | ID_KEYS | FAMILY_KEYS | set(
 
 def fold(text):
     return unicodedata.normalize("NFKC", text).casefold()
+
+
+def key(text):
+    return re.sub(r"[\s._-]+", "", fold(str(text)))
+
+
+def unique(items):
+    return list(dict.fromkeys(v for v in items if v))
 
 
 def show_error(exc):
@@ -91,7 +97,7 @@ def role(path, tags):
     if "control" in tags:
         return "control"
     if re.search(r"(?<![a-z])versions?(?![a-z\d]|[. _-]\d)|administrative|changelog|supersed|revision[_ -]?(history|notes?)|"
-                 r"版本(?![ _-]?\d)|行政|沿革|管理说明", Path(path).stem, re.I):
+                 r"版本|行政|沿革|管理说明", Path(path).stem, re.I):
         return "administration"
     if "metadata?" in tags or re.search(r"alias|别名", path, re.I):
         return "metadata"
@@ -121,7 +127,7 @@ def identity(path, rel):
 
 
 def pdf_extract(f, data):
-    """Keep a page ledger. Fill gaps only when readers agree on the page count."""
+    """Merge only with equal page counts."""
     trials = []
     modern = False
     f["pdf_attempts"] = []
@@ -315,7 +321,7 @@ def xlsx_extract(f, book):
 
 
 def word_paragraphs(f, part, root):
-    """Keep run order, including nested text boxes, without re-reading table text."""
+    """Read each run once in XML order."""
     from itertools import groupby
 
     paragraph = table = 0
@@ -327,7 +333,7 @@ def word_paragraphs(f, part, root):
         if tag in ("del", "moveFrom", "pPr", "rPr"):
             return
         if tag == "AlternateContent":
-            # Choice and Fallback usually encode the same drawing twice.
+            # Avoid duplicate drawings.
             if len(node):
                 yield from pieces(node[0], position, number)
             return
@@ -356,7 +362,7 @@ def word_paragraphs(f, part, root):
 
 
 def docx_extract(f, book):
-    """Read internal text parts only. Do not render, resolve URLs or execute fields."""
+    """Read internal parts without rendering."""
     parts = ["word/document.xml"]
     parts.extend(sorted(name for name in book.namelist() if re.fullmatch(
         r"word/(?:(?:header|footer)[^/]*|footnotes|endnotes|comments)\.xml", name)))
@@ -408,8 +414,7 @@ def decode(data):
 
 
 def record(records, f, locator, row):
-    fields = {k: v for k, v in row.items() if k and (key(k) in META_KEYS or
-              f["role"] == "metadata" and not isinstance(v, (list, dict)))}
+    fields = {k: v for k, v in row.items() if k and key(k) in META_KEYS and v is not None}
     if fields:
         records.append(dict(source=f["path"], locator=locator, fields=fields))
 
@@ -417,7 +422,7 @@ def record(records, f, locator, row):
 def json_records(records, f, obj, ptr=""):
     if isinstance(obj, dict):
         record(records, f, ptr or "/", obj)
-        # Some alias exports are maps in either direction, without column labels.
+        # Aliases may map either way.
         mapping = (not ptr and re.search("alias|别名", f["path"], re.I) or
                    key(ptr.rsplit("/", 1)[-1]) in ALIAS_KEYS | {"aliasmap", "filealiases"})
         for k, v in obj.items():
@@ -450,7 +455,7 @@ def delimited_records(records, f, value):
     header = None
     start = 1
     for n, row in enumerate(reader, 1):
-        # Keep physical lines intact, even inside a quoted field spanning several lines.
+        # Map multiline fields to physical lines.
         cells = [dict(cell=column_name(i) + str(n), text=v) for i, v in enumerate(row, 1)]
         for line in f["lines"][start - 1:reader.line_num]:
             line["row"] = n
@@ -464,13 +469,12 @@ def delimited_records(records, f, value):
         elif row:
             if len(row) != len(header):
                 problem(f, f"L{start}: row width differs from header")
-            padded = row + [None] * max(0, len(header) - len(row))
-            record(records, f, f"L{start}-{reader.line_num}", dict(zip(header, padded)))
+            record(records, f, f"L{start}-{reader.line_num}", dict(zip(header, row)))
         start = reader.line_num + 1
 
 
 def simple_records(records, f):
-    """Recognize simple row-oriented lists and pipe tables. Raw lines remain authoritative."""
+    """Lists and pipe tables are hints."""
     fields, start, columns = {}, 1, []
     alias_map = re.search("alias|别名", f["path"], re.I)
     for row in f["lines"]:
@@ -579,7 +583,7 @@ def extract(path, f, records):
 
 
 def scan(root, db):
-    """List even empty directories and inaccessible entries. Never follow library links."""
+    """List empty and restricted paths. Skip links."""
     todo = [root]
     while todo:
         path = todo.pop()
@@ -604,9 +608,6 @@ def scan(root, db):
                 children = []
                 try:
                     for child in path.iterdir():
-                        if child.name.casefold() == "output" and path.name.casefold() == "app":
-                            db["issues"].append("Skipped reserved delivery tree")
-                            continue
                         children.append(child)
                 finally:
                     todo.extend(sorted(children, reverse=True, key=lambda p: p.name))
@@ -642,7 +643,7 @@ def relative(raw):
 
 
 def link_records(db, paths, names, families):
-    """Join on explicit paths first, then stable IDs. Keep ambiguous matches unassigned."""
+    """Join unique paths, then IDs."""
     ids = defaultdict(set)
     for f in paths.values():
         f["ids"] = []
@@ -662,7 +663,7 @@ def link_records(db, paths, names, families):
 
     active, controls = [], []
     for rec in db["metadata_records"]:
-        # Question rows can contain expected files and aliases. They are never registry entries.
+        # Question rows are not registry entries.
         if paths[rec["source"]]["role"] == "control" and not (
                 rec["source"] == "case.json" and any(key(k) in
                 {"aliases", "filealiases", "filenamealiases", "aliasmap", "metadata", "inventory", "documents"}
@@ -747,7 +748,7 @@ def relationships(db, paths, hashes, families):
             if f["role"] != "administration" and not mentioned:
                 continue
             db["administrative_notes"].append(dict(file=f["path"], paths=mentioned, **row))
-            # A management line naming several files suggests a comparison, never precedence.
+            # Co-mentions suggest pairs, not priority.
             if f["role"] == "administration" and (VERSION.search(row["text"]) or
                     re.search(r"supersed|replac|替代|取代|为准", row["text"], re.I)):
                 for p in mentioned:
@@ -756,9 +757,48 @@ def relationships(db, paths, hashes, families):
         f["related_paths"] = sorted(neighbors[name] - {name})
 
 
+def overview(db, paths, names, inputs):
+    dirs = db["directories"]
+    fields, controls = set(), []
+    gaps = {d["path"]: d["status"] for d in dirs if d["status"] != "ok"}
+    for name, f in paths.items():
+        if f["status"] != "ok":
+            gaps[name] = f["status"]
+        if f["role"] == "control":
+            controls.append(name)
+        else:
+            meta = f["metadata"]
+            fields.update(meta.get("columns", []) if f["type"] in ("csv", "tsv") else meta)
+    expected = set()
+    keys = {"path", "file", "filename", "relativepath", "sourcepath", "路径", "文件路径"}
+    for r in db["metadata_records"]:
+        fields.update(r["fields"])
+        if paths[r["source"]]["role"] == "metadata" or r["source"] == "case.json":
+            expected.update(values(r["fields"], keys))
+    expected.difference_update(names)
+    if isinstance(inputs, list):
+        for item in inputs:
+            if isinstance(item, str):
+                expected.add(item)
+            elif isinstance(item, dict):
+                expected.update(values(item, keys))
+    known = paths.keys() | {d["path"] for d in dirs}
+    for p in sorted({relative(v) for v in expected} - known):
+        if p and not p.startswith("/") and ":" not in p:
+            gaps[p] = "missing?"
+    notes = db["administrative_notes"]
+    versions = dict(families=[g["paths"] for g in db["family_candidates"]],
+                    successors={p: f["successors"] for p, f in paths.items() if f.get("successors")},
+                    note_count=len(notes), notes=[dict(file=n["file"], line=n["line"], text=n["text"][:96])
+                                                 for n in notes[:5]])
+    return dict(file_types=Counter(f["type"] for f in paths.values()),
+                metadata_fields_found=sorted(fields - {""}), directories=[d["path"] for d in dirs],
+                duplicate_hash_groups=[g["paths"] for g in db["duplicate_groups"]],
+                version_families_and_admin_notes=versions, unreadable_or_restricted_or_missing=gaps,
+                excluded_controls=controls)
+
+
 def relate(db):
-    classify_controls(db["files"])
-    db["excluded_controls"] = [f["path"] for f in db["files"] if f["role"] == "control"]
     paths = {f["path"]: f for f in db["files"]}
     names, hashes, families = defaultdict(list), defaultdict(list), defaultdict(list)
     for name, f in paths.items():
@@ -771,6 +811,7 @@ def relate(db):
     link_records(db, paths, names, families)
     relationships(db, paths, hashes, families)
     case_file = paths.get("case.json")
+    inputs = []
     if not case_file:
         db["issues"].append("case.json not found")
     else:
@@ -780,6 +821,7 @@ def relate(db):
             if not isinstance(case, dict):
                 raise ValueError("case.json must contain an object")
             db["case_id"] = case.get("case_id")
+            inputs = case.get("input_files")
             db["output_contract"] = case.get("output_contract")
             db["contract_fields"] = contract_fields(db["output_contract"])
             if db["case_id"] is None or not db["contract_fields"]:
@@ -788,10 +830,11 @@ def relate(db):
             db["issues"].append(show_error(exc))
     if not db["files"]:
         db["issues"].append("No files found; check root, permissions and mount")
+    db["overview"] = overview(db, paths, names, inputs)
 
 
 def in_output(path):
-    # Protect the production path as well as app/output in a locally remapped sandbox.
+    # Protect remapped app/output too.
     for candidate in (path.absolute(), path.resolve()):
         if any(p.name.casefold() == "output" and p.parent.name.casefold() == "app"
                for p in (candidate, *candidate.parents)):
@@ -806,20 +849,27 @@ def build(root, work):
     work = work.resolve()
     if any(work.is_relative_to(p.resolve()) for p in (root, Path("/input"), Path("/app/output"))):
         raise ValueError("choose a separate work directory")
-    db = dict(case_id=None, contract_fields=[], output_contract=None, directories=[], files=[],
+    db = dict(overview=None, case_id=None, contract_fields=[], output_contract=None, directories=[], files=[],
               metadata_records=[], issues=[])
     scan(root, db)
     relate(db)
     work.mkdir(parents=True, exist_ok=True)
-    brief = make_brief(db)
+    dest = work / "kb_index.json"
     with tempfile.TemporaryDirectory(dir=work) as staging:
-        documents = {"kb_index.json": db, "kb_brief.json": brief}
-        for name, obj in documents.items():
-            with (Path(staging) / name).open("w", encoding="utf-8", errors="backslashreplace") as stream:
-                json.dump(obj, stream, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-        for name in documents:
-            (Path(staging) / name).replace(work / name)
-    return compact_report(brief, work)
+        pending = Path(staging) / dest.name
+        with pending.open("w", encoding="utf-8", errors="backslashreplace") as stream:
+            json.dump(db, stream, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        pending.replace(dest)
+    report = {k: db[k] for k in ("overview", "case_id", "contract_fields", "directories", "duplicate_groups",
+                                 "family_candidates", "issues")}
+    report.update(index=str(dest), file_count=len(db["files"]), metadata_count=len(db["metadata_records"]))
+    report["files"] = []
+    for f in db["files"]:
+        row = {k: f[k] for k in ("path", "role", "size", "mode", "sha256", "status", "version", "role_hints",
+                                  "empty_pages", "failed_pages", "issues") if f.get(k) or k == "size"}
+        row["lines"] = len(f["lines"])
+        report["files"].append(row)
+    return report
 
 
 def line_range(value):
@@ -830,7 +880,7 @@ def line_range(value):
 
 
 def short_quote(text, span):
-    """Slice original text, never the case-folded search string."""
+    """Slice the original string."""
     first, last = span
     start = max(0, first - 48)
     return text[start:min(start + 192, max(start + 128, last + 24))]
@@ -857,7 +907,7 @@ def literal_span(text, terms):
             continue
         if len(plain) == len(text):
             return pos, pos + len(term)
-        # Ligatures and full forms can change length. Map back to original offsets.
+        # NFKC and casefold can shift offsets.
         def offset(end):
             lo, hi = 0, len(text)
             while lo < hi:
@@ -871,7 +921,7 @@ def literal_span(text, terms):
 
 
 def locate_cells(item, span):
-    """Refine a CSV/TSV match only when the excerpt is literal in both cell and physical line."""
+    """Require literal cell and line matches."""
     raw = item["text"]
     word = raw[slice(*span)]
     if not word:
@@ -959,7 +1009,7 @@ def query(db, args, term):
                     locate_cells(item, span)
                 hits.append(item)
         if total == before and first is not None and (name in direct or name in related):
-            # A name can resolve a document whose body never mentions that name.
+            # Navigation only.
             total += 1
             if total > args.offset and (args.limit is None or len(hits) < args.limit):
                 hits.append(hit(f, first, match="alias_path" if name in direct else "related_path"))
@@ -1024,7 +1074,7 @@ def diff(db, args):
                 for offset, row in enumerate(rows):
                     marks = [key for key, rx in FOCUS.items() if rx.search(row["text"])]
                     focus.update(marks)
-                    # For a long, replaced line put the quote at the first differing character.
+                    # Quote the first difference.
                     pos = 0
                     if offset < min(j - i, m - k):
                         pair = (a[i + offset]["text"], b[k + offset]["text"])
@@ -1040,236 +1090,6 @@ def diff(db, args):
     return result
 
 
-def metadata_summary(db, required):
-    """Preserve provenance. Conflicting values are review candidates, never automatic edits."""
-    records, embedded, missing, conflicts, unregistered = [], [], [], [], []
-    fields, observed, index = set(), defaultdict(set), defaultdict(lambda: defaultdict(list))
-    by_id = defaultdict(list)
-    docs = {f["path"]: f for f in db["files"]}
-    synonyms = {"标题": "title", "作者": "author", "authors": "author", "年份": "year",
-                "publicationyear": "year", **{k: "version" for k in VER_KEYS}}
-
-    def collect(path, field, value, ref):
-        field = key(field)
-        observed[path].add(field)
-        field = synonyms.get(field, field)
-        if field in ("title", "year", "doi", "author", "version", "sha256") and isinstance(value, (str, int)):
-            index[path, field][str(value).strip()].append(ref)
-
-    for rec in db["metadata_records"]:
-        ref = dict(source=rec["source"], locator=rec["locator"])
-        records.append(dict(**ref, fields=list(rec["fields"]), candidates=rec["candidates"]))
-        for name, value in rec["fields"].items():
-            fields.add(name)
-            if value is None or isinstance(value, str) and not value.strip():
-                missing.append(dict(**ref, field=name, reason="blank"))
-            elif len(rec["candidates"]) == 1:
-                collect(rec["candidates"][0], name, value, ref)
-        if len(rec["candidates"]) > 1:
-            conflicts.append(dict(**ref, candidates=rec["candidates"], reason="ambiguous link"))
-    for p, f in docs.items():
-        if f["role"] == "control":
-            continue
-        if f["metadata"]:
-            fields.update(f["metadata"])
-            embedded.append(dict(source=p, locator="files[].metadata", fields=list(f["metadata"])))
-        if f["role"] != "material":
-            continue
-        for ident in f["ids"]:
-            by_id[ident].append(p)
-        if not f["metadata_refs"] and not any(key(k) in META_KEYS for k in f["metadata"]):
-            unregistered.append(p)
-        if f["sha256"]:
-            collect(p, "sha256", f["sha256"], dict(source=p, locator="bytes"))
-        for label in VERSION.findall(Path(p).stem):
-            collect(p, "version", label, dict(source=p, locator="filename"))
-        for name, value in f["metadata"].items():
-            for item in value if isinstance(value, list) else [value]:
-                if item is not None and item != "":
-                    collect(p, name, item, dict(source=p, locator="metadata." + name))
-        for name in required:
-            if key(name) not in observed[p]:
-                missing.append(dict(source=p, field=name, reason="required field not located"))
-    for (path, field), vals in index.items():
-        if len({fold(v) for v in vals}) > 1:
-            conflicts.append(dict(path=path, field=field, values=dict(vals)))
-    for ident, paths in by_id.items():
-        if len({docs[p]["sha256"] for p in paths if docs[p]["sha256"]}) > 1:
-            conflicts.append(dict(field="id", value=ident, paths=paths, reason="shared ID, different bytes"))
-    return dict(fields=sorted(fields), records=records, embedded=embedded,
-                missing_fields=missing, conflicts=conflicts, without_linked_or_embedded_fields=unregistered)
-
-
-def preview_pair(left, right):
-    """Show both sides of salient changes. Bound edit alignment and the preview, not full --diff."""
-    a, b = left["lines"], right["lines"]
-    out = dict(paths=[left["path"], right["path"]], versions=[left["version"], right["version"]],
-               status=[left["status"], right["status"]], changes=[], diagnostics=[])
-    if not a or not b:
-        out["diagnostics"].append("Cannot compare without two readable texts")
-        return out
-    if len(a) * len(b) <= 4_000_000:
-        blocks = difflib.SequenceMatcher(None, [r["text"] for r in a], [r["text"] for r in b]).get_opcodes()
-    else:
-        blocks = [("replace", 0, len(a), 0, len(b))]
-        out["diagnostics"].append("Large pair: approximate line alignment, use --diff")
-    picked, priority = [], set()
-    count = 0
-    for kind, i, j, k, m in blocks:
-        if kind == "equal":
-            continue
-        for n in range(max(j - i, m - k)):
-            before = a[i+n] if i+n < j else None
-            after = b[k+n] if k+n < m else None
-            x, y = ((r or {}).get("text", "") for r in (before, after))
-            if x == y:
-                continue
-            count += 1
-            pos = len(os.path.commonprefix((x, y)))
-            tags = {label for label, rx in FOCUS.items() if rx.search(x) or rx.search(y)}
-            if len(picked) >= 3 and not tags - priority:
-                continue
-            priority.update(tags)
-            change = dict(focus=sorted(tags))
-            for name, row in (("before", before), ("after", after)):
-                if row:
-                    coord = {k: v for k, v in row.items() if k not in ("text", "cells") and v is not None}
-                    change[name] = dict(**coord, quote=short_quote(row["text"], (pos, pos)))
-            picked.append(change)
-    out.update(changes=picked, changed_rows=count, truncated=count > len(picked))
-    if not count:
-        out["diagnostics"].append("No extracted line differences; compare bytes and layout")
-    return out
-
-
-def version_summary(db):
-    docs = {f["path"]: f for f in db["files"] if f["role"] == "material"}
-    groups = db["family_candidates"]
-    pairs = {}
-    # Explicit replacements take priority over similarity of stems or coexistence in notes.
-    linked = [[p, q] for p, doc in docs.items() for q in doc.get("successors", [])]
-    candidates = [(paths, True) for paths in linked]
-    for note in db["administrative_notes"]:
-        if len(note["paths"]) >= 2 and re.search(r"替代|取代|为准|修订|采用|现行|当前|supersed|replac|current", note["text"], re.I):
-            candidates.append((note["paths"], False))
-    candidates.extend((g["paths"], False) for g in groups)
-    for paths, directed in candidates:
-        unique_docs = {}
-        for p in paths:
-            if p in docs:
-                unique_docs.setdefault(docs[p]["sha256"] or p, docs[p])
-        if not directed:
-            unique_docs = dict(sorted(unique_docs.items(), key=lambda item: version_rank(item[1])[1]))
-        for a, b in combinations(unique_docs, 2):
-            pair = frozenset((a, b))
-            if pair in pairs:
-                continue
-            if len(pairs) >= 32:
-                return dict(family_candidates=groups, administrative_notes=db["administrative_notes"],
-                            pair_diff_preview=list(pairs.values()), preview_truncated=True)
-            pairs[pair] = preview_pair(unique_docs[a], unique_docs[b])
-    return dict(family_candidates=groups, administrative_notes=db["administrative_notes"],
-                pair_diff_preview=list(pairs.values()), preview_truncated=False)
-
-
-def access_summary(db, expected):
-    files = db["files"]
-    dirs = db["directories"]
-    known = {f["path"] for f in files}
-    blocked = {d["path"] for d in dirs + files if d["status"] in {"restricted", "skipped", "unreadable"}}
-    by_name = defaultdict(list)
-    for path in sorted(known):
-        by_name[Path(path).name].append(path)
-    missing, uncertain = [], []
-    for request in expected:
-        name = relative(request["path"])
-        if name in known:
-            continue
-        choices = by_name.get(name, [])
-        if len(choices) == 1:
-            continue
-        if (choices or ":" in name or name.startswith("/") or ".." in name.split("/") or
-                any(d == "." or name.startswith(d + "/") for d in blocked)):
-            uncertain.append(dict(**request, candidates=choices))
-        else:
-            missing.append(dict(request, path=name))
-
-    def with_status(*statuses):
-        return [f["path"] for f in files if f["status"] in statuses]
-
-    return dict(
-        files=[{k: f[k] for k in ("path", "role", "mode", "readable", "status", "type", "size",
-                                  "sha256", "version", "ids", "aliases", "metadata_refs", "issues") if k in f}
-               for f in files],
-        restricted=with_status("restricted"), unreadable=[f["path"] for f in files if f["readable"] is False],
-        damaged=with_status("error"), unsupported=with_status("unsupported"), skipped=with_status("skipped"),
-        partial=with_status("partial"), empty_files=with_status("empty"), no_text=with_status("no_text"),
-        encrypted=[f["path"] for f in files if f.get("encrypted")],
-        empty_pages={f["path"]: f["empty_pages"] for f in files if f["empty_pages"]},
-        failed_pages={f["path"]: f["failed_pages"] for f in files if f.get("failed_pages")},
-        missing_files=unique(r["path"] for r in missing), missing_records=missing, unresolved_inputs=uncertain)
-
-
-def make_brief(db):
-    tasks, expected = checklist(db)
-    files = db["files"]
-    types = defaultdict(Counter)
-    names = defaultdict(dict)
-    for f in files:
-        counts = types[f["type"]]
-        counts["count"] += 1
-        counts["readable"] += int(f["readable"] is True)
-        counts["with_text"] += int(bool(f["lines"]) and f["status"] != "no_text")
-        if f["sha256"]:
-            names[Path(f["path"]).name][f["path"]] = f["sha256"]
-    directories = [dict(d, depth=len(Path(d["path"]).parts)) for d in db["directories"]]
-    six = dict(
-        file_types=dict(types),
-        metadata=metadata_summary(db, tasks["required_metadata_fields"]),
-        directories=dict(entries=directories,
-                         empty=[d["path"] for d in directories if d["status"] == "ok" and d.get("entries") == 0],
-                         restricted=[d["path"] for d in directories if d["status"] == "restricted"]),
-        duplicates=dict(same_hash=db["duplicate_groups"], same_name_different_hash=[
-            dict(name=n, paths=list(h), hashes=h) for n, h in names.items() if len(set(h.values())) > 1]),
-        versions=version_summary(db),
-        permissions_and_sources=access_summary(db, expected))
-    return dict(case_id=db["case_id"], file_count=len(files), roles=Counter(f["role"] for f in files),
-                six_dimensions=six, workorder_checklist=tasks, excluded_controls=db["excluded_controls"],
-                issues=db["issues"])
-
-
-def compact_report(brief, work):
-    six, orders = brief["six_dimensions"], brief["workorder_checklist"]
-    meta, dirs, dup = (six[k] for k in ("metadata", "directories", "duplicates"))
-    versions, access = six["versions"], six["permissions_and_sources"]
-    previews = []
-    for pair in versions["pair_diff_preview"][:4]:
-        previews.append(dict(paths=pair["paths"], changes=[
-            [c[side]["quote"] if side in c else None for side in ("before", "after")]
-            for c in pair["changes"]], diagnostics=pair["diagnostics"]))
-    compact = dict(
-        file_types=six["file_types"],
-        metadata=dict(fields=meta["fields"][:30], missing=len(meta["missing_fields"]), conflicts=len(meta["conflicts"])),
-        directories=dict(count=len(dirs["entries"]), empty=dirs["empty"][:10], restricted=dirs["restricted"][:10]),
-        duplicates={k: [g["paths"][:10] for g in v[:10]] for k, v in dup.items()},
-        versions=dict(families=len(versions["family_candidates"]),
-                      administrative_notes=[[r["file"], r["line"], r["text"][:160]]
-                                            for r in versions["administrative_notes"][:5]],
-                      pair_diff_preview=previews),
-        permissions_and_sources={k: list(v)[:10] for k, v in access.items() if v and k not in ("files", "missing_records")})
-    return dict(index=str(work / "kb_index.json"), brief=str(work / "kb_brief.json"), case_id=brief["case_id"],
-                file_count=brief["file_count"], roles=brief["roles"], metadata_count=len(meta["records"]), contract_fields=[
-                    k for k in orders["output_contract"]["required_fields"] if "." not in k],
-                six_dimensions=compact, excluded_controls=brief["excluded_controls"],
-                workorder_checklist=dict(question_ids=orders["question_ids"][:40],
-                                         queries=[[q["id"], q["query"][:120]] for q in orders["queries"][:20]],
-                                         artifact_paths=orders["artifact_paths"][:20],
-                                         action_ids=unique(a["id"] for a in orders["actions"])[:20],
-                                         output_contract=orders["output_contract"]["types"]),
-                issues=(brief["issues"] + orders["warnings"])[:10])
-
-
-
 def batch(db, args):
     path = args.batch
     if in_output(path):
@@ -1282,8 +1102,6 @@ def batch(db, args):
         items = [json.loads(line) for line in raw.splitlines() if line.strip()]
     else:
         items = json.loads(raw, parse_constant=reject_constant)
-        if isinstance(items, dict) and isinstance(items.get("workorder_checklist"), dict):
-            items = items["workorder_checklist"]
         if isinstance(items, dict):
             items = items.get("queries", items.get("questions", items))
         if isinstance(items, dict):

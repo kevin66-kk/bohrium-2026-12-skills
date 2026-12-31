@@ -1,4 +1,4 @@
-version: "2.0"
+version: "3.0"
 mount: /skills/weekly-skill
 runtime:
   python: ">=3.9"
@@ -13,7 +13,7 @@ resources:
     use: "按案读取 case.json、input.json、共用说明、稿件、清单及作者约束。Word 核对正文、表格、脚注、原生批注与高亮，按实际体裁和指定章节查证"
   - source: "依据题面、共用说明和公开清单设计的自编判别准则"
     path: /skills/weekly-skill/references/context-judgment-criteria.md
-    use: "先识别真实功能，再校核处理边界"
+    use: "先核范围，再做删去消融和跨节证据检验"
   - source: "自编示例，非赛事答案"
     path: /skills/weekly-skill/examples/minimal_example/example.md
     use: "没有更具体契约时参考字段组织与引文尺度"

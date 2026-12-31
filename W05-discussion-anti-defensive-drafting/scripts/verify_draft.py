@@ -1,5 +1,4 @@
 """Read a single draft and optional deliverables. Write only delivery_check.json."""
-import argparse
 from collections import Counter, defaultdict
 import hashlib
 from itertools import combinations
@@ -9,7 +8,7 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
-from inspect_discussion_case import (UNIT, boundary_concepts, direction, group_names,
+from inspect_discussion_case import (POINT_KEY, STAGE, UNIT, boundary_concepts, direction, group_names,
                                      inside, interval_type, is_negative, normal,
                                      p_values, quantities, sample_sizes, write_report)
 
@@ -21,11 +20,13 @@ STYLE = {
     "strawman": (r"并?非万能|不是万能|(?:不(?:可能|能|足以|会)|无法)(?:彻底|完全|一举)?解决(?:所有|一切|全部)"
                  r"|\b(?:not|never) (?:a )?(?:panacea|cure[- ]all)\b"
                  r"|\b(?:cannot|can't|can not|does not|could not) (?:fully )?solve (?:all\b|every\b|everything\b)"),
-    "empty_disclaimer": (r"值得(?:特别)?注意的是|(?:有必要|必须|需要|仍需|应当)(?:格外|特别|十分)?谨慎(?:地)?(?:指出|强调|说明|看待|解读)"
+    "empty_disclaimer": (r"值得(?:特别)?注意的是|应(?:当)?承认的是|(?:有必要|必须|需要|仍需|应当)(?:格外|特别|十分)?谨慎(?:地)?(?:指出|强调|说明|看待|解读)"
+                         r"|(?:虽然|尽管)(?:这些|上述|本研究的)?(?:结果|发现)令人鼓舞"
                          r"|(?:尚|仍)?不能(?:轻易|贸然|过早)(?:下|得出)(?:任何|明确|最终|确切)?(?:定论|结论)"
                          r"|(?:存在|仍有|尚有|考虑到|鉴于)(?:诸多|许多|各种|种种|不可避免的)+(?:局限|不足|限制)"
                          r"|(?:以免|为避免)过度解读|读者须(?:极其|十分|格外)?谨慎解读"
-                         r"|\bit (?:should|must) be (?:cautiously )?noted that"
+                         r"|\bit (?:is worth noting|(?:should|must) be (?:cautiously )?(?:noted|acknowledged)(?: with caution)?) that\b"
+                         r"|\b(?:while|although) these (?:findings|results) are encouraging\b"
                          r"|\b(?:many|numerous|countless|various) (?:inevitable )?(?:limitations|shortcomings)\b"
                          r"|\b(?:with|exercise) (?:extreme|great|the utmost) caution\b"),
     "generic_future": (r"(?:未来|今后|后续|仍|尚|还|有待|需)[仍还尚需有待要通过开展进行用依靠在进一步的]*"
@@ -33,7 +34,9 @@ STYLE = {
                        r"(?:的)?(?:相关)?(?:研究|实验|数据|样本|证据)(?:来|加以|予以|以|去|进一步|的)*"
                        r"(?:证实|验证|确认|检验|支持|探讨|探索)(?:上述|这些|该|本研究的)?(?:结果|发现|结论)?(?=[，。；,.!！\s]|$)"
                        r"|(?:未来|后续|仍|尚|还)(?:仍|尚|还)?需(?:要)?(?:进一步)?验证[。.]"
-                       r"|(?:more|further) research is needed\s*[.!](?:\s|$)"),
+                       r"|(?:more|further) research is needed(?=\s*[.!]|$)"
+                       r"|大规模[、，,\s]*多中心[、，,\s]*随机"
+                       r"|\blarge[-‑– ]scale[,\s]+multi[- ]?cent(?:er|re)[,\s]+randomi[sz]ed\b"),
     "inference_risk": (r"(?:不显著|未检出(?:显著)?差异|阴性结果)[，, ]*(?:即|就|因此|说明|证明|意味着|表明|故)+"
                        r"(?:两组|二者|完全|干预|并)?(?:相同|等效|无效|无差异|没有差异|不存在差异)"
                        r"|(?:未报告|未提及)[^，。；\n]{0,12}[，, ]*(?:因此|可见|说明|证明|故)(?:该研究|本研究)?未"
@@ -49,11 +52,12 @@ META = (r"(?im)^\s*(?:[#>*\-]+\s*)?(?:好的[，,。!！]|当然(?:可以)?[，,
         r"|^\s*\|.+\|.*$|\x60{3}|^\s*~{3}|(?:全文|正文|共|约)\s*\d+\s*字\s*[）)]?\s*$"
         r"|\(?\b\d+\s+words\)?\s*$|/app/(?:work|output)/|^\s*(?:[-*#>]+|\d+[.)])\s+\S")
 JSON_LEAK = r'[\[{]\s*(?:[{\[]\s*)?["“\x27][^"”\x27\r\n]*["”\x27]\s*[:：,}\]]|[{\[]\s*[}\]]|"(?:discussion|result|case_id|output_mode|self_eval|text)"\s*:'
-POINT = re.compile(r"(?:estimate|difference|effect|mean|median|delta|point|点估计|差值|均差|均值|中位数|效应量)$", re.I)
+CI_LABEL = r"(?:置信区间|CI(?![a-z])|confidence interval)"
+BAND_LABEL = rf"(?:{CI_LABEL}|IQR(?![a-z])|四分位|interquartile)"
 BREAK = re.compile(r"[。；！？;!?\n]+|[.](?=\s|$)")
 FUTURE = re.compile(
     r"计划|拟[在于将开展用通过比较]|下一步|将在|我们将|后续|今后|未来|建议|可(?:在|进一步|考虑|通过)|有待"
-    r"|\b(?:plan(?:s|ned)?|intend(?:s)?|next|will|future|propos\w+|should|recommend\w+|suggest\w*)\b", re.I)
+    r"|\b(?:plan(?:s|ned)?|intend(?:s)?|next|will|future|propos\w+|should|recommend\w+|suggest\w*|(?:is|are) needed)\b", re.I)
 COMMIT = re.compile(r"我们将|计划|团队将|作者将|\b(?:will|plan(?:s|ned)? to|intend(?:s)? to)\b", re.I)
 LIMITATION = re.compile(
     r"不能排除|无法排除|不排除|不足|未(?:能|做|设置|考虑|控制|测量|测|匹配|纳入|校正|调整|记录)|缺乏|存在|可能受"
@@ -75,15 +79,24 @@ def sentences(text):
     return [s.strip() for s in BREAK.split(text) if s.strip()]
 
 
-def style_checks(text, errors, warnings):
+def phrase(text):
+    return re.sub(r"[\W_]", "", normal(text).casefold()).replace("centre", "center").replace("randomised", "randomized")
+
+
+def style_checks(text, errors, warnings, brief=None):
     for code, rule in (("json_leak", JSON_LEAK), ("meta_or_table", META)):
         m = re.search(rule, text)
         if m:
             errors.append(finding(code, m[0].strip()))
+    materials = None
     for code, rule in STYLE.items():
-        hits = [m[0] for m in re.finditer(rule, text, re.I) if m[0]]
+        hits = {m[0] for m in re.finditer(rule, text, re.I)}
+        if hits and brief and code in ("generic_future", "empty_disclaimer"):
+            if materials is None:
+                materials = "\n".join(phrase(r["text"]) for r in brief.get("anchors", []))
+            hits = {h for h in hits if phrase(h) not in materials}
         if hits:
-            warnings.append(finding(code, sorted(set(hits))))
+            warnings.append(finding(code, sorted(hits)))
     clauses = Counter(re.sub(r"^(?:但|然而|不过|且|因此|同时|此外|本研究|我们|仍然|也)+", "", x.strip().lower())
                       for s in sentences(text) for x in re.split("[，,]", s))
     repeated = [c for c, n in clauses.items() if n > 1 and len(c) >= 4 and
@@ -158,13 +171,17 @@ def point_pairs(text):
     """Bind an estimate only to its immediately following interval."""
     result = []
     for part in sentences(text):
-        for match in re.finditer(r"(?i)(?:[\d.]+\s*%\s*)?(?:置信区间|可信区间|CI\b|置信限|confidence interval|IQR\b|四分位|interquartile)", normal(part)):
+        for match in re.finditer(rf"(?:[\d.]+\s*%\s*)?(?:{BAND_LABEL}|可信区间|置信限)", normal(part), re.I):
             prefix, tail = match.string[:match.start()], match.string[match.start():]
             if not re.search(r"\d\s*(?:" + UNIT + r")?[\s,(、:]*$", prefix, re.I):
                 continue
             before = quantities(prefix)[0]
             pairs = quantities(tail)[1]
-            if before and pairs:
+            if len(pairs) > 1 and re.search(r"分别|respectively", tail, re.I):
+                values = quantities(prefix.rsplit("分别", 1)[-1])[0]
+                if "分别" in prefix and len(values) == len(pairs):
+                    result.extend(zip(values, map(tuple, pairs)))
+            elif before and pairs:
                 result.append((before[-1], tuple(pairs[0])))
     return result
 
@@ -181,7 +198,7 @@ def compact_pairs(text):
 def contrast(groups, text):
     # In a fronted "compared with B, A ..." B is the reference.
     order = [g.lower() for g in groups]
-    if len(order) == 2 and re.search(r"(?:与|同|较|相对|相比于|比起|compared (?:with|to)|relative to)\s*"
+    if len(order) == 2 and re.search(r"(?:与|同|较|相对|相比于|比起|compared (?:with|to)|relative to)\s*(?:the\s+)?"
                                      + re.escape(order[0]) + r"\s*(?:相比|比较|而言|[,，])", text, re.I):
         order.reverse()
     return order
@@ -278,6 +295,28 @@ def fact_checks(parts, facts, warnings):
             warnings.append(finding("group_mismatch", [group, other]))
 
 
+def band_index(rows):
+    """Bind single comparisons only. A sentence can carry both CI and IQR."""
+    typed, links = set(), defaultdict(set)
+    for row in rows:
+        pairs, s = row.get("intervals"), row["text"]
+        if not pairs:
+            continue
+        chunks = re.split(rf"(?={BAND_LABEL})", s, flags=re.I)
+        if len(chunks) > 2:
+            typed.update((interval_type(c), tuple(b)) for c in chunks[1:] for b in quantities(c)[1])
+        elif kind := row.get("interval_type") or interval_type(s):
+            typed.update((kind, tuple(b)) for b in pairs)
+        if len(pairs) == 1:
+            roles = (STAGE.findall(s) or [row.get("stage")], row.get("sample_sizes") or sample_sizes(s),
+                     row.get("p_values") or p_values(s), row.get("groups") or group_names(s),
+                     re.findall(r"(\d+)%\s*" + CI_LABEL, s, re.I))
+            for role, values in zip(("stage", "n", "p", "group", "level"), roles):
+                if len(values) == 1 and values[0]:
+                    links[role, tuple(pairs[0])].add(values[0].casefold())
+    return typed, links
+
+
 def number_checks(text, parts, brief, warnings):
     numbers, bands, units = quantities(text)
     actual = set(numbers)
@@ -302,10 +341,11 @@ def number_checks(text, parts, brief, warnings):
             continue
         for number, labels in row.get("units", {}).items():
             source_units[number].update(labels)
-        for estimate, pair in point_pairs(row["text"]):
-            source_pairs[pair].add(estimate)
-        parent, _, key = row["at"].rpartition("/")
-        if POINT.search(key.split(":")[0]) and len(row.get("numbers", [])) == 1:
+        if row.get("intervals"):
+            for estimate, pair in point_pairs(row["text"]):
+                source_pairs[pair].add(estimate)
+        parent, _, key = row["at"].split(":L")[0].rpartition("/")
+        if POINT_KEY.search(key) and len(row.get("numbers", [])) == 1:
             estimates[(row["source"], parent)].add(row["numbers"][0])
     for row in rows:
         parent = row["at"].rpartition("/")[0]
@@ -324,15 +364,15 @@ def number_checks(text, parts, brief, warnings):
     other_roles = {n for r in facts for n in r.get("numbers", []) if n not in r.get("sample_sizes", [])}
     missing_n = sorted(samples - set(sample_sizes(text)) - (actual - other_roles))
     missing_p = sorted({v for row in facts for v in row.get("p_values", [])} - set(p_values(text)))
-    wrong_types = []
-    for kind in ("CI", "IQR"):
-        expected = {tuple(pair) for row in facts if row.get("interval_type") == kind
-                    for pair in row.get("intervals", [])}
-        if expected:
-            present = {tuple(pair) for s in parts if interval_type(s) == kind
-                       or (kind == "CI" and re.search(r"置信区间|\bCI\b|confidence interval", s, re.I))
-                       for pair in quantities(s)[1]}
-            wrong_types.extend((kind, pair) for pair in sorted(expected - present) if list(pair) in bands)
+    expected, source = band_index(facts)
+    present, draft = band_index({"text": s, "intervals": quantities(s)[1]} for s in parts)
+    wrong_types = sorted((k, b) for k, b in expected - present if list(b) in bands)
+    # Only flag reciprocal swaps. Missing labels and ambiguous repeats need human review.
+    moved = {(role, a, b): pair for role, pair in sorted(source.keys() & draft.keys())
+             if len(source[role, pair]) == len(draft[role, pair]) == 1
+             for a in source[role, pair] for b in draft[role, pair] if a != b}
+    swaps = sorted((k, a, moved[k, a, b], b, moved[k, b, a]) for k, a, b in moved
+                   if a < b and (k, b, a) in moved)
     changes = []
     for number, labels in source_units.items():
         if number not in actual:
@@ -342,7 +382,7 @@ def number_checks(text, parts, brief, warnings):
             changes.append({"value": number, "source": sorted(labels), "draft": sorted(seen)})
     for code, data in (("missing_numbers", missing), ("missing_intervals", absent),
                        ("missing_sample_size", missing_n), ("p_value_mismatch", missing_p),
-                       ("interval_type", wrong_types),
+                       ("interval_type", wrong_types), ("interval_attribution", swaps),
                        ("untraced_numbers", extra), ("unit_mismatch", changes), ("point_interval", swapped)):
         if data:
             warnings.append(finding(code, data))
@@ -461,7 +501,7 @@ def verify(draft, work, out=None, case=None):
     text = raw.strip()
     length = length_stats(text, brief)
     if text:
-        style_checks(text, errors, warnings)
+        style_checks(text, errors, warnings, brief)
         if brief:
             parts = sentences(text)
             outline_checks(parts, brief, warnings)
@@ -480,8 +520,17 @@ def verify(draft, work, out=None, case=None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ("draft", "work", "out", "case"):
-        parser.add_argument("--" + flag, type=lambda p: Path(p).resolve(), required=flag in ("draft", "work"))
-    args = parser.parse_args()
-    verify(args.draft, args.work, args.out, args.case)
+    import getopt
+
+    usage = "verify_draft.py --draft FILE --work DIR [--out DIR] [--case FILE]"
+    try:
+        opts, rest = getopt.getopt(sys.argv[1:], "h", ["help", "draft=", "work=", "out=", "case="])
+    except getopt.GetoptError as exc:
+        sys.exit(f"{exc}\n{usage}")
+    if any(k in ("-h", "--help") for k, _ in opts):
+        print(usage, __doc__, sep="\n")
+        sys.exit()
+    paths = {k[2:]: Path(v).resolve() for k, v in opts if v}
+    if rest or len(paths) != len(opts) or not {"draft", "work"} <= paths.keys():
+        sys.exit(usage)
+    verify(**paths)

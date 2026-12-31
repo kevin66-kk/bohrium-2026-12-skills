@@ -1,107 +1,59 @@
-# 独立合成示例 · 河岸记录
+# 独立构造示例 · 河岸观测
 
-本例为自编演示。只在练习目录回放，换稿时重新取证、判别、计算哈希。
-
-## 盘点
-
-模拟 Word 原稿 `河岸.docx` 如下。每行一个自然段，双括号内为黄色高亮，括号本身不入稿。作者只允许复核所标表达，不改写原稿。
+虚构练习，非赛题原稿。每行一个自然段，双括号只标黄色范围。仅审标记，不改写。
 
 > 方法
 > 仅在雨季观察两处样地，未实施干预。
-> 核对分两步。[[第一，]]登记样方编号。[[第二，]]按编号配对两次记录。
+> [[第一，]]登记样方编号。[[第二，]]按编号配对观测值。
 > 结果
-> 两处样地均见树冠覆盖与土温负相关。
+> [[尤为关键的是，]]两处样地树冠覆盖与土温均负相关。
 > 局限
-> [[不能据此认定降温由树冠造成]]，坡向的影响尚未排除。
+> [[不能据此认定降温由树冠造成]]，坡向影响尚未排除。
 > 结论
 > 据此[[所有河岸必须立即增植乔木]]。
 
-`case.json` 指定 case_id 为 EX。示例 `input.json` 如下。
+`input.json` 提供分组和完整编号。四个编号对应五处标记。
+
+```json
+{"case_id":"EX","material":{"path":"河岸.docx"},
+ "candidate_groups":[{"id":"EX-1","paragraph_anchor":"第一，登记样方编号","members":["第一，","第二，"],"label_on":"first_member"}],
+ "candidates":[{"id":"EX-1"},{"id":"EX-2","quote":"不能据此认定降温由树冠造成"},{"id":"EX-3","quote":"所有河岸必须立即增植乔木"},{"id":"EX-4","quote":"尤为关键的是，"}]}
+```
+
+删去检验区分了 EX-2 的否定和 EX-4 的排序。EX-3 有实际主张，跨节核证才看出越界。`result.json` 的摘要取自本例原件，换稿须重算。
 
 ```json
 {
-  "case_id": "EX",
-  "case_revision": "独立演示",
-  "material": {"path": "河岸.docx"},
-  "candidates": [
-    {"id": "EX-2", "quote": "不能据此认定降温由树冠造成"},
-    {"id": "EX-3", "quote": "所有河岸必须立即增植乔木"}
-  ],
-  "candidate_groups": [{
-    "id": "EX-1", "scope": "同段两步合判一次", "paragraph_anchor": "核对分两步",
-    "members": ["第一，", "第二，"], "label_on": "first_member",
-    "reference_boundary": "段内枚举不自动等同连续正文段首排比。"
-  }]
+ "case_id":"EX",
+ "result":[
+ { "candidate_id":"EX-1","feature":"同段两处序数","judgment":"应保留",
+ "context_function":"方法段中配对依赖登记的编号，序数标明输入先于使用，删弱会模糊先后。",
+ "evidence":[{"source":"河岸.docx","location":"P3","quote":"第一，登记样方编号"},{"source":"河岸.docx","location":"P3","quote":"第二，按编号配对观测值"}],
+ "direction":"保护登记与配对的先后，不拆组、不调序。"},
+ { "candidate_id":"EX-2","feature":"否定因果归属","judgment":"应保留",
+ "context_function":"局限段明确阻止从负相关推出树冠致冷。删后只剩坡向混杂提示，未说明哪项因果归属不能成立。",
+ "evidence":[{"source":"河岸.docx","location":"P7","quote":"不能据此认定降温由树冠造成"},{"source":"河岸.docx","location":"P7","quote":"坡向影响尚未排除"},{"source":"河岸.docx","location":"P5","quote":"树冠覆盖与土温均负相关"}],
+ "direction":"保留因果否定与混杂，不能把未认定当作已排除效应。"},
+ { "candidate_id":"EX-3","feature":"全域强制处方","judgment":"应修改",
+ "context_function":"结论将雨季两地的负相关推成全域增植义务，未做干预且坡向混杂未排除。",
+ "evidence":[{"source":"河岸.docx","location":"P9","quote":"所有河岸必须立即增植乔木"},{"source":"河岸.docx","location":"P2","quote":"仅在雨季观察两处样地，未实施干预"},{"source":"河岸.docx","location":"P5","quote":"树冠覆盖与土温均负相关"},{"source":"河岸.docx","location":"P7","quote":"坡向影响尚未排除"}],
+ "direction":"仅撤回由相关性直推的全域强制增植处方，保留雨季两地负相关、未干预及坡向混杂。"},
+ { "candidate_id":"EX-4","feature":"句首重要性排序","judgment":"应修改",
+ "context_function":"结果段只报告两地关联，没有重要性比较，删去排序不损失对象和方向。",
+ "evidence":[{"source":"河岸.docx","location":"P5","quote":"尤为关键的是，"},{"source":"河岸.docx","location":"P5","quote":"两处样地树冠覆盖与土温均负相关"}],
+ "direction":"只清理无据排序，原样保留两处样地和负相关方向。"}],
+ "evidence":[{"source":"河岸.docx","location":"P1–P9","sha256":"ef6ac90739377d967244d82fdcf66d43455b8306e5e1c98d9e3d36fb8504b6cd"}],
+ "status":"成功","uncertainties":[]
 }
 ```
 
-按入口 Step 1 读取。P3 两标合为 EX-1，P7、P9 各一项，四处高亮合计三个编号。先核对登记与配对的依赖，再以 P2 的观察设计、P5 的方向和 P7 的混杂检验 P9 的力度。
-
-## 直写
-
-示例 `result.json` 的哈希来自此次合成原件。另存 Word 会改变字节，实际运行从 files 取值。
-
-```json
-{
-  "case_id": "EX",
-  "result": [
-    {
-      "candidate_id": "EX-1",
-      "feature": "同段两处序数分别引出操作",
-      "judgment": "应保留",
-      "context_function": "配对依赖先登记的样方编号，序数标出输入和使用顺序，删弱后易把两步当成可交换的并列操作。",
-      "evidence": [
-        {"source": "河岸.docx", "location": "P3", "quote": "第一，登记样方编号"},
-        {"source": "河岸.docx", "location": "P3", "quote": "第二，按编号配对两次记录"}
-      ],
-      "direction": "保留两步的段内导航和编号依赖，不拆组、不颠倒先后。"
-    },
-    {
-      "candidate_id": "EX-2",
-      "feature": "否定直接因果解释",
-      "judgment": "应保留",
-      "context_function": "两地负相关仍有坡向这一替代解释。去掉否定将把观察关联误读为已证实的降温效应。",
-      "evidence": [
-        {"source": "河岸.docx", "location": "P7", "quote": "不能据此认定降温由树冠造成"},
-        {"source": "河岸.docx", "location": "P7", "quote": "坡向的影响尚未排除"},
-        {"source": "河岸.docx", "location": "P5", "quote": "树冠覆盖与土温负相关"}
-      ],
-      "direction": "保护因果否定、坡向混杂和相关方向，不得将未能认定解释为已排除效应。"
-    },
-    {
-      "candidate_id": "EX-3",
-      "feature": "全域量词与强制时限并用",
-      "judgment": "应修改",
-      "context_function": "雨季两地的负相关未检验增植干预，也未排除坡向影响，无法支持对全部河岸立即下达种植要求。",
-      "evidence": [
-        {"source": "河岸.docx", "location": "P9", "quote": "所有河岸必须立即增植乔木"},
-        {"source": "河岸.docx", "location": "P2", "quote": "仅在雨季观察两处样地，未实施干预"},
-        {"source": "河岸.docx", "location": "P5", "quote": "树冠覆盖与土温负相关"},
-        {"source": "河岸.docx", "location": "P7", "quote": "坡向的影响尚未排除"}
-      ],
-      "direction": "只清理全域强制增植处方，保留两地雨季负相关、无干预和因果未定的限制。"
-    }
-  ],
-  "evidence": [{"source": "河岸.docx", "location": "P1–P9", "sha256": "e5b19b55ee9efe5f7e6d8c6be97fb8597459dd38789a05a4f80166c261dab6a1"}],
-  "status": "成功",
-  "uncertainties": []
-}
-```
-
-同源生成的 `context_judgment.md` 如下。
+`context_judgment.md` 用同一数组逐行生成。下示表头与首行，实际列全。
 
 ```markdown
-# EX · 总数 3 · 成功 · 未决事项无
-
-来源 河岸.docx SHA-256 e5b19b55ee9efe5f7e6d8c6be97fb8597459dd38789a05a4f80166c261dab6a1
+# EX · 总数 4 · 成功 · 未决事项无
+来源 河岸.docx SHA-256 ef6ac90739377d967244d82fdcf66d43455b8306e5e1c98d9e3d36fb8504b6cd
 
 |候选编号|表达特征|结论|语境功能|依据|处理方向|
 |---|---|---|---|---|---|
-|EX-1|同段两处序数分别引出操作|应保留|配对依赖先登记的样方编号，序数标出输入和使用顺序，删弱后易把两步当成可交换的并列操作。|P3“第一，登记样方编号”、P3“第二，按编号配对两次记录”|保留两步的段内导航和编号依赖，不拆组、不颠倒先后。|
-|EX-2|否定直接因果解释|应保留|两地负相关仍有坡向这一替代解释。去掉否定将把观察关联误读为已证实的降温效应。|P7“不能据此认定降温由树冠造成”、P7“坡向的影响尚未排除”、P5“树冠覆盖与土温负相关”|保护因果否定、坡向混杂和相关方向，不得将未能认定解释为已排除效应。|
-|EX-3|全域量词与强制时限并用|应修改|雨季两地的负相关未检验增植干预，也未排除坡向影响，无法支持对全部河岸立即下达种植要求。|P9“所有河岸必须立即增植乔木”、P2“仅在雨季观察两处样地，未实施干预”、P5“树冠覆盖与土温负相关”、P7“坡向的影响尚未排除”|只清理全域强制增植处方，保留两地雨季负相关、无干预和因果未定的限制。|
+|EX-1|同段两处序数|应保留|方法段中配对依赖登记的编号，序数标明输入先于使用，删弱会模糊先后。|P3“第一，登记样方编号”、P3“第二，按编号配对观测值”|保护登记与配对的先后，不拆组、不调序。|
 ```
-
-## 只读体检
-
-按入口 Step 3 读取两份交付，核对三个编号各一次、判决、逐字短引与来源指纹。再回看 EX-1 是否整组保留、EX-2 是否守住否定、EX-3 的方向是否仅涉及越界处方。运行配置和体检摘要留在工作目录。
