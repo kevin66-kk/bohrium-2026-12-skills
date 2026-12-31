@@ -1,11 +1,12 @@
 name: weekly-skill
-version: "1.0.0"
+version: "2.0.0"
 runtime:
   interpreter: "Python >= 3.9"
   packages: []
   network: false
   installation: "Copy this UTF-8 package to /skills/weekly-skill. No package install."
   source: "Bundled Python code, method notes and synthetic example."
+  compute_slices: "/skills/weekly-skill/scripts/profile_trends.py compute-slices reads JSON from --records - or the work index by default. Writes JSON to stdout only."
 paths:
   case: /input/case.json
   task: /input/task.md

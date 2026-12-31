@@ -1,5 +1,5 @@
 name: weekly-skill
-version: "1.0.0"
+version: "2.0.0"
 install_root: /skills/weekly-skill
 runtime:
   python: ">=3.9"
@@ -26,6 +26,7 @@ components:
   source: "Bundled implementation, review templates and synthetic example"
 diagnostics:
   index: /app/work/corpus_index.json
+  prisma: "/skills/weekly-skill/scripts/index_corpus.py --check-prisma reads a ledger or result.json, emits JSON on stdout only"
   delivery_check: /app/work/delivery_check.json
 deliverables:
   structured: /app/output/result.json

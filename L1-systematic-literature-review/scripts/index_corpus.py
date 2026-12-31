@@ -1,4 +1,4 @@
-"""Inventory local review materials without making eligibility decisions."""
+"""Index local review materials, search the index, or recount a screening ledger."""
 
 import argparse
 import base64
@@ -18,7 +18,8 @@ import zlib
 from collections import defaultdict
 
 sys.dont_write_bytecode = True
-from verify_delivery import contract_fields
+from verify_delivery import (audit_counts, contract_fields, invalid_constant, read_json,
+                             recount, screening_tables)
 
 
 def digest(data):
@@ -229,7 +230,7 @@ def pdf_pages(data, warnings):
 
 
 def key(s):
-    return re.sub(r"[\W_]+", "", str(s).casefold())
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(s)).casefold())
 
 
 def value(x):
@@ -250,6 +251,9 @@ def record(path, locator, text, metadata, kind="record", fallback=""):
 
     row_id = get("recordid", "citationid", "id", "uid", "key", "pmid", "编号", "记录号")
     source_id = get("sourceid", "documentid", "docid", "paperid", "articleid", "来源编号")
+    if (kind == "record" and source_id and not row_id and key(Path(path).stem) in SOURCE_KEYS
+            and path.lower().endswith((".csv", ".tsv", ".jsonl", ".ndjson"))):
+        kind = "source"
     title = get("title", "articletitle", "文献标题", "题名", "标题", "篇名")
     authors = get("authors", "author", "au", "作者")
     year = get("year", "publicationyear", "pubyear", "date", "issued", "py", "年份", "出版年")
@@ -259,10 +263,11 @@ def record(path, locator, text, metadata, kind="record", fallback=""):
         if not title and not path.casefold().endswith(".json") and 0 < len(heading) <= 500:
             title = heading
         if not doi:
-            body = re.split(r"(?im)^[ \t#]*(?:references|bibliography|参考文献)[ \t:：]*$", text, 1)[0]
+            body = re.split(r"(?im)^[ \t#]*(?:references|bibliography|参考文献)[ \t:：]*$", text, maxsplit=1)[0]
             label = re.search(r"(?i)(?:\bdoi\s*[:：]?\s*|doi\.org/)(10\.\d{4,9}/[^\s<>]+)", body)
             doi = label[1] if label else ""
-    doi = re.sub(r"(?i)^(?:https?://(?:dx\.)?doi\.org/|doi\s*:\s*)", "", doi)
+    doi = re.sub(r"(?i)^(?:doi\s*:\s*)?(?:(?:https?://)?(?:dx\.)?doi\.org/)?", "",
+                 unicodedata.normalize("NFKC", doi)).strip()
     date = re.search(r"(?<!\d)(?:1[5-9]|20|21)\d{2}(?!\d)", year)
     file_ref = get("fulltextpath", "pdfpath", "filepath", "sourcepath", "documentpath",
                    "relativepath", "localpath", "path", "filename", "file", "pdf",
@@ -273,6 +278,9 @@ def record(path, locator, text, metadata, kind="record", fallback=""):
     return {
         "id": row_id or fallback or source_id or f"{path}#{locator}",
         "source": path, "locator": locator, "title": title, "authors": authors,
+        "venue": get("journal", "venue", "booktitle", "publicationtitle", "期刊"),
+        "language": get("language", "lang", "语言"),
+        "abstract": get("abstract", "摘要"),
         "year": date[0] if date else year, "doi": doi.rstrip(".,;。").casefold(),
         "sha256": digest(text.encode("utf-8")), "text": text,
         "_kind": kind, "_file": file_ref or get("source"), "_sid": source_id,
@@ -534,7 +542,7 @@ def link(rows, paths, warnings):
             r.update(fulltext_locator=mapped["locator"], fulltext_text=mapped["text"])
         for info in (manifest, mapped, plain.get(target)):
             if info:
-                for field in ("title", "authors", "year", "doi"):
+                for field in ("title", "authors", "year", "doi", "venue", "language", "abstract"):
                     r[field] = r[field] or info[field]
 
     # A case can point to a catalogue row that itself identifies the PDF.
@@ -545,7 +553,7 @@ def link(rows, paths, warnings):
             r["catalogue_locator"] = r.pop("fulltext_locator")
             r["catalogue_text"] = r.pop("fulltext_text")
             r["fulltext_path"] = file
-            for field in ("title", "authors", "year", "doi"):
+            for field in ("title", "authors", "year", "doi", "venue", "language", "abstract"):
                 r[field] = r[field] or catalogue[field]
 
     result = [r for r in rows if id(r) not in attached and
@@ -570,8 +578,21 @@ def link(rows, paths, warnings):
         for field in ("doi", "sha256"):
             if r[field]:
                 groups[field, r[field]].append(r["id"])
+        title = key(r["title"])
+        if title:
+            groups["title", title].append(r["id"])
         if r.get("fulltext_path"):
             location = r["fulltext_path"]
+            # Different catalogues can link identical reports under different filenames.
+            # For a table, fingerprint only the bound row, never the whole catalogue.
+            report = plain.get(location)
+            if report and location.lower().endswith(".json") and not r.get("fulltext_locator"):
+                r.update(fulltext_locator=report["locator"], fulltext_text=report["text"])
+            if r.get("fulltext_text") or report:
+                sha = digest(r["fulltext_text"].encode("utf-8")) if r.get("fulltext_text") else report["sha256"]
+                r["fulltext_sha256"] = sha
+                if sha != r["sha256"]:
+                    groups["sha256", sha].append(r["id"])
             if r.get("fulltext_locator"):
                 location += "#" + r["fulltext_locator"]
             groups["fulltext_path", location].append(r["id"])
@@ -625,13 +646,45 @@ def search(index, queries):
                                       "line": line, "context": context}, ensure_ascii=False))
 
 
+def check_prisma(path, target):
+    """Pure read-only mode. A standalone ledger needs neither an index nor a result."""
+    obj = json.load(sys.stdin, parse_constant=invalid_constant) if path == "-" else read_json(Path(path))
+    rows, flows = screening_tables(obj, standalone=True)
+    if rows is None:
+        raise ValueError("expected a JSON row array or an object containing screening rows")
+    index = read_json(target) if target.is_file() else {}
+    records = index.get("records")
+    expected = {str(r["id"]) for r in records} if isinstance(records, list) else None
+    report = recount(rows, expected)
+    if isinstance(obj, dict) and "case_id" in obj and index.get("case_id") not in (None, obj["case_id"]):
+        report["warnings"].append("COVERAGE case_id differs from index")
+    for flow in flows:
+        if flow:  # An empty object is common in the first direct-delivery draft.
+            audit_counts(flow, report, report["warnings"])
+    report["ok"] = not report["warnings"]
+    print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--input", type=Path, help="rebuild from this directory")
     p.add_argument("--out", type=Path, default=Path("/app/work"))
     p.add_argument("--search", action="append", help="literal phrase, repeatable; omit --input to reuse index")
-    args = p.parse_args()
+    p.add_argument("--check-prisma", nargs="?", const="/app/output/result.json", metavar="JSON",
+                   help="recount screening from a file or - (stdin), write only to stdout")
+    argv = sys.argv[1:]
+    if argv[:1] == ["check-prisma"]:
+        argv[0] = "--check-prisma"
+    args = p.parse_args(argv)
     target = args.out / "corpus_index.json"
+    if args.check_prisma is not None:
+        if args.input or args.search:
+            p.error("--check-prisma cannot rebuild or search the index")
+        try:
+            check_prisma(args.check_prisma, target)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+            p.error(str(exc))
+        return
     if args.search and not args.input:
         index = json.loads(target.read_text(encoding="utf-8"))
     else:
@@ -647,6 +700,7 @@ def main():
         search(index, args.search)
     else:
         counts = {k: len(index[k]) for k in ("sources", "records", "duplicate_candidates")}
+        counts["material_sources"] = sum(s["role"] == "source" for s in index["sources"])
         print(json.dumps({**counts, **{k: index[k] for k in ("case_id", "contract_fields", "warnings")}},
                          ensure_ascii=False))
 

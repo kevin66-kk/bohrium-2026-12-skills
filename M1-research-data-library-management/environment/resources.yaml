@@ -1,5 +1,5 @@
 name: research-library-repair
-version: "1.0.0"
+version: "2.0.0"
 runtime:
   interpreter: "Python >=3.9"
   dependencies: "Python standard library only"
@@ -24,4 +24,5 @@ resources:
   bundled: "Original Python helpers, governance guide and illustrative example"
   filesystem: "Separate roots, single writer, regular files, atomic local rename and hard links within output"
   storage: "Allow space for selected copies, work inventory, the largest staged file and logs"
-  limits: "No account access, network, OCR, password recovery, full PDF parsing or ACL replication"
+  modes: "stdin JSON mapping, optional --dry-run, --rebuild-index from the journal, --search for read-only queries"
+  limits: "No account access, network, OCR, password recovery, exhaustive document parsing or ACL replication"

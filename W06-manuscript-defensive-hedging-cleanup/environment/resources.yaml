@@ -1,0 +1,29 @@
+name: trim-manuscript-hedging
+version: "1.0.0"
+contract: "DW02 v0.6"
+runtime:
+  python: ">=3.9"
+  dependencies: []
+  encoding: UTF-8
+  network: false
+  installation: /skills/weekly-skill
+inputs:
+  root: /input
+  manifest: /input/case.json
+  materials: from_case_manifest
+  optional_instructions: /input/task.md
+resources:
+  - /skills/weekly-skill/scripts/inspect_manuscript_hedging.py
+  - /skills/weekly-skill/scripts/verify_delivery.py
+  - /skills/weekly-skill/references/hedging-cleanup-rules.md
+  - /skills/weekly-skill/examples/minimal_example/example.md
+diagnostics:
+  - /app/work/hedging_inventory.json
+  - /app/work/delivery_check.json
+delivery:
+  primary: /app/output/result.json
+  mirror: /app/output/revised_manuscript.md
+provenance:
+  guidance: "题面和公开输出契约，规则与脚本为本包自编"
+  example: "独立构造的示例，不作运行输入"
+  manuscript: "仅使用当前案例提供的研究记录、原稿和编辑要求"

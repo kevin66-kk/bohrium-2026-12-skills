@@ -41,3 +41,5 @@ Reusable, pure-text AI Agent Skills and deterministic verification scripts devel
 - [W04 科研写作·专业领域中英术语库建设 (`challenge-4ca18f1d`)](./W04-domain-bilingual-terminology-library/SKILL.md)
 - [W03 科研写作·保真改写：AI 特征如何改得更好 (`ai-e194e609`)](./W03-ai-features-faithful-rewrite/SKILL.md)
 - [W02 科研写作·语境判别：AI 特征是否构成编辑问题 (`ai-53cb5f80`)](./W02-ai-features-context-judgment/SKILL.md)
+- [W05 科研写作·讨论起草中的冗余防御性表达预防 (`challenge-b54a152b`)](./W05-discussion-anti-defensive-drafting/SKILL.md)
+- [W06 科研写作·去除稿件中的冗余防御性表达 (`challenge-44dab433`)](./W06-manuscript-defensive-hedging-cleanup/SKILL.md)

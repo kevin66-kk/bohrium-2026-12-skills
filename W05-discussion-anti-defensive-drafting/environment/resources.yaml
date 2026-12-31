@@ -1,0 +1,23 @@
+name: weekly-skill
+version: "1.0.0"
+origin: "本包自编规则、标准库脚本及合成示例，交付规则依据题面 v0.10.10 和自然正文交付 v0.10"
+mount: /skills/weekly-skill
+entry: /skills/weekly-skill/SKILL.md
+runtime:
+  python: ">=3.9"
+  packages: []
+  network: false
+  encoding: UTF-8
+resources:
+  inspect: /skills/weekly-skill/scripts/inspect_discussion_case.py
+  verify: /skills/weekly-skill/scripts/verify_draft.py
+  guide: /skills/weekly-skill/references/anti-defensive-drafting-guide.md
+  example: /skills/weekly-skill/examples/minimal_example/example.md
+  manual: /skills/weekly-skill/SUBMISSION.md
+paths:
+  input: /input
+  brief: /app/work/discussion_brief.json
+  draft: /app/work/draft.txt
+  check: /app/work/delivery_check.json
+  conditional_output: /app/output
+primary_response: natural_text

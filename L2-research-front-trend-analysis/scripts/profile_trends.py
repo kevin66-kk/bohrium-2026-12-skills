@@ -16,18 +16,25 @@ def tabulate(rows, windows=(), topics=(), start=None, end=None):
     """Count screened studies once per topic. Years and window endpoints are inclusive."""
     by_year = defaultdict(list)
     labels, seen, unknown, excluded = set(topics), set(), [], []
+    included, untagged = [], []
     for row in rows:
         rid = row["id"]
-        if not rid or rid in seen:
+        if type(rid) not in (str, int) or not str(rid).strip() or rid in seen:
             raise ValueError(f"Missing or repeated study id: {rid!r}")
         seen.add(rid)
-        if row.get("duplicate_of") or not row.get("include", True):
+        if not isinstance(row.get("include", True), bool):
+            raise ValueError(f"{rid}: include must be boolean")
+        if row.get("duplicate_of") not in (None, "") or not row.get("include", True):
             excluded.append(rid)
             continue
+        included.append(rid)
         tags = row.get("topics", ())
-        if isinstance(tags, str):
+        if not isinstance(tags, (list, tuple, set)) or not all(
+                isinstance(t, str) and t.strip() for t in tags):
             raise ValueError(f"{rid}: supply a list of topic labels")
         tags = set(tags)
+        if not tags:
+            untagged.append(rid)
         labels.update(tags)
         year = row.get("year")
         if year in (None, ""):
@@ -61,10 +68,16 @@ def tabulate(rows, windows=(), topics=(), start=None, end=None):
             for t in sorted(labels):
                 ids = [rid for rid, tags in members if t in tags]
                 share = 100 * len(ids) / n if n else None
-                diff = share - 100 * prev["topics"][t]["n"] / base if n and base else None
-                cells[t] = {"n": len(ids), "ids": ids, "share_pct": share, "delta_pp": diff}
+                prior = prev["topics"][t]["n"] if same else None
+                diff = (100 * (len(ids) * base - prior * n) / (n * base)
+                        if n and base else None)
+                cells[t] = {"n": len(ids), "N": n, "ids": ids, "share_pct": share,
+                            "delta_n": len(ids) - prior if same else None,
+                            "growth_pct": 100 * (len(ids) - prior) / prior if prior else None,
+                            "delta_pp": diff, "sparse": len(ids) <= 2}
             result.append({"start": a, "end": b, "ids": [rid for rid, _ in members],
-                           "n": n, "delta_n": n - base if base is not None else None,
+                           "n": n, "small_sample": n <= 2,
+                           "delta_n": n - base if base is not None else None,
                            "growth_pct": 100 * (n - base) / base if base else None,
                            "topics": cells})
         return result
@@ -73,9 +86,239 @@ def tabulate(rows, windows=(), topics=(), start=None, end=None):
         return [rid for y, items in by_year.items() if not any(a <= y <= b for a, b in groups)
                 for rid, _ in items]
 
-    return {"annual": table((y, y) for a, b in bounds for y in range(a, b + 1)),
+    return {"included_count": len(included), "included_ids": included, "untagged_ids": untagged,
+            "annual": table((y, y) for a, b in bounds for y in range(a, b + 1)),
             "windows": table(windows), "unknown_year": unknown, "excluded": excluded,
             "outside_annual": outside(bounds), "outside_windows": outside(windows)}
+
+
+def direction(delta):
+    if delta is None:
+        return "undefined"
+    return "up" if delta > 0 else "down" if delta < 0 else "flat"
+
+
+def stability(base, trials):
+    if base == "undefined" or not trials:
+        return "indeterminate"
+    if any(d not in (base, "undefined") for d in trials):
+        return "unstable"
+    return "indeterminate" if "undefined" in trials else "stable"
+
+
+def compare_pair(left, right, shifted, topic=None):
+    """Delete each contributing study exactly once, using sufficient counts."""
+    def delta(a, b, removed=None, side=None):
+        na, nb = a["n"] - (side == 0), b["n"] - (side == 1)
+        if topic is None:
+            return nb - na
+        if not na or not nb:
+            return None
+        x = a["topics"][topic]["n"] - (side == 0 and removed in hits)
+        y = b["topics"][topic]["n"] - (side == 1 and removed in hits)
+        return 100 * (y * na - x * nb) / (na * nb)
+
+    hits = set(left["topics"][topic]["ids"] + right["topics"][topic]["ids"]) if topic else set()
+    base = direction(delta(left, right))
+    groups = defaultdict(list)
+    values = []
+    for side, cell in enumerate((left, right)):
+        for rid in cell["ids"]:
+            value = delta(left, right, rid, side)
+            groups[direction(value)].append(rid)
+            if value is not None:
+                values.append(value)
+    deltas = [delta(*s["windows"]) if s["within_range"] else None for s in shifted]
+    shifts = [direction(d) for d in deltas]
+    return {"direction": base,
+            "leave_one_out": {"status": stability(base, groups), "by_direction": groups,
+                              "delta_range": [min(values), max(values)] if values else None},
+            "shift_directions": shifts, "shift_deltas": deltas, "shift_status": stability(base, shifts)}
+
+
+def move_boundary(left, right, years):
+    """Hold the study horizon fixed. With unequal durations, compare annual rates."""
+    trials = []
+    for offset in (-1, 1):
+        cut = left["end"] + offset
+        if not left["start"] <= cut < right["end"]:
+            continue
+        windows = []
+        for a, b in ((left["start"], cut), (cut + 1, right["end"])):
+            cells = [years[y] for y in range(a, b + 1)]
+            ids = [rid for cell in cells for rid in cell["ids"]]
+            n = len(ids)
+            topics = {}
+            for label in left["topics"]:
+                members = [rid for cell in cells for rid in cell["topics"][label]["ids"]]
+                topics[label] = {"n": len(members), "N": n, "ids": members,
+                                 "share_pct": 100 * len(members) / n if n else None,
+                                 "sparse": len(members) <= 2}
+            windows.append({"start": a, "end": b, "n": n, "ids": ids, "topics": topics,
+                            "annual_rate": n / (b - a + 1), "small_sample": n <= 2})
+        trials.append({"offset": offset, "windows": windows})
+
+    def check(topic=None):
+        def change(a, b):
+            if topic is None:
+                x, y = a["end"] - a["start"] + 1, b["end"] - b["start"] + 1
+                return (b["n"] * x - a["n"] * y) / (x * y)
+            if not a["n"] or not b["n"]:
+                return None
+            return 100 * (b["topics"][topic]["n"] * a["n"] -
+                          a["topics"][topic]["n"] * b["n"]) / (a["n"] * b["n"])
+        base = direction(change(left, right))
+        deltas = [change(*trial["windows"]) for trial in trials]
+        directions = [direction(d) for d in deltas]
+        return {"direction": base, "deltas": deltas, "directions": directions,
+                "status": stability(base, directions)}
+
+    return {"trials": trials, "volume_rate": check(),
+            "topics": {label: check(label) for label in left["topics"]}}
+
+
+def robustness(rows, stats, windows, start, end):
+    if len(windows) < 2:
+        return []
+    # Keep width and adjacency fixed. A shifted edge outside coverage is censored.
+    shifted_tables = {}
+    for offset in (-1, 1):
+        shifted = [(a + offset, b + offset) for a, b in windows]
+        if shifted[0][0] >= 1 and shifted[-1][1] <= 9999:
+            shifted_tables[offset] = tabulate(rows, shifted, start=start, end=end)["windows"]
+    years = {c["start"]: c for c in stats["annual"]}
+    result = []
+    for i, (left, right) in enumerate(zip(stats["windows"], stats["windows"][1:])):
+        test = {"windows": windows[i:i+2], "comparable": right["delta_n"] is not None,
+                "small_sample": left["small_sample"] or right["small_sample"]}
+        result.append(test)
+        if not test["comparable"]:
+            test["reason"] = "Requires consecutive equal-width windows"
+            continue
+        shifts = []
+        for offset in (-1, 1):
+            pair = shifted_tables.get(offset, [])[i:i+2]
+            covered = bool(pair) and start <= pair[0]["start"] and pair[1]["end"] <= end
+            shifts.append({"offset": offset, "within_range": covered, "windows": pair if covered else []})
+        test["shifted"] = shifts
+        test["boundary_shift"] = move_boundary(left, right, years)
+        test["small_change"] = 0 < abs(right["delta_n"]) <= 2
+        test["volume"] = compare_pair(left, right, shifts)
+        test["topics"] = {t: compare_pair(left, right, shifts, t) for t in left["topics"]}
+    return result
+
+
+def coded_dates(row):
+    """Preserve an explicit primary date, including an explicit unknown."""
+    dates = {}
+    supplied = row.get("years", {})
+    if not isinstance(supplied, dict):
+        raise ValueError("years must be a mapping of publication basis to year")
+    for basis in PRIORITY:
+        value = supplied.get(basis, row.get(basis, row.get(basis + "_year")))
+        if value not in (None, ""):
+            if not re.fullmatch(r"[1-9]\d{3}", str(value)):
+                raise ValueError(f"{row['id']}: use four digits for {basis}")
+            dates[basis] = int(value)
+    year = row.get("year", next(iter(dates.values()), None))
+    if year in ("", None):
+        year = None
+    elif re.fullmatch(r"[1-9]\d{3}", str(year)):
+        year = int(year)
+        if row.get("year_basis") in PRIORITY:
+            dates.setdefault(row["year_basis"], year)
+    else:
+        raise ValueError(f"{row['id']}: check year {year!r}")
+    return dict(row, year=year, years=dates)
+
+
+def compute_slices(records, windows=(), start=None, end=None, width=2, candidate=False):
+    """Return auditable counts and sensitivity estimates; never edit the input rows."""
+    if not isinstance(records, list) or not all(isinstance(r, dict) and "id" in r for r in records):
+        raise ValueError("Expected a list of study objects with id")
+    rows = [coded_dates(r) if r.get("include", True) and r.get("duplicate_of") in (None, "")
+            else r for r in records]
+    kept = [r for r in rows if r.get("include", True) and r.get("duplicate_of") in (None, "")]
+    dates = [r["year"] for r in kept if r["year"] is not None]
+    windows = list(windows)
+    limits = dates + [y for pair in windows for y in pair]
+    if start is None:
+        start = min(limits, default=end)
+    if end is None:
+        end = max(limits, default=start)
+    if width < 1 or (start is not None and not 1000 <= start <= end <= 9999):
+        raise ValueError("Check coverage years and positive window width")
+    if any(not start <= a <= b <= end for a, b in windows):
+        raise ValueError("Windows must be inside the declared coverage")
+    if not windows and start is not None:
+        windows = [(y, min(y + width - 1, end)) for y in range(start, end + 1, width)]
+    stats = tabulate(rows, windows, start=start, end=end)
+    stats.update(mode="candidate" if candidate else "coded", coverage=[start, end], warnings=[])
+    notes = stats["warnings"]
+    if candidate:
+        notes.append("Unscreened index. Confirm duplicates, dates and topic coding before use.")
+    if stats["untagged_ids"]:
+        notes.append("Untagged studies stay in N. Keywords are not adjudicated topics.")
+    if stats["unknown_year"]:
+        notes.append("Unknown publication years are outside all time cells.")
+    if len(windows) < 2:
+        notes.append("Fewer than two windows. Direction cannot be tested.")
+    if any(c["small_sample"] or any(v["sparse"] for v in c["topics"].values())
+           for group in ("annual", "windows") for c in stats[group]):
+        notes.append("N or topic n <= 2: descriptive only. No field-wide turning point inferred.")
+    stats["robustness"] = robustness(rows, stats, windows, start, end)
+    if any(t.get("small_change") for t in stats["robustness"]):
+        notes.append("Window volume changed by just 1-2 studies. Report as a local fluctuation.")
+    if any(not s["within_range"] for t in stats["robustness"] for s in t.get("shifted", [])):
+        notes.append("Shifts beyond coverage are undefined. Check fixed-horizon boundary_shift separately.")
+
+    if candidate and not any("raw_topics" in r for r in kept) and any(r.get("keywords") for r in kept):
+        raw = [dict(r, topics=r.get("keywords", [])) for r in kept]
+        stats["before_merge"] = tabulate(raw, windows, start=start, end=end)
+        notes.append("before_merge uses raw index keywords only. No topic assignment inferred.")
+    elif any("raw_topics" in r for r in kept):
+        raw = [dict(r, topics=r.get("raw_topics", [])) for r in kept]
+        stats["before_merge"] = tabulate(raw, windows, start=start, end=end)
+        if any("raw_topics" not in r for r in kept):
+            notes.append("Missing raw_topics counted as untagged before merging.")
+
+    # Keep identical windows across scenarios. A missing strict date is unknown,
+    # never filled from an unrelated date or counted as a second study.
+    def earliest(r):
+        return min([*r["years"].values()] + ([r["year"]] if r["year"] else []), default=None)
+
+    stats["date_scenarios"] = {}
+    policies = {
+        "first_public": earliest,
+        "print_preferred": lambda r: r["years"].get("print", r["year"]),
+        "preprint": lambda r: r["years"].get("preprint"),
+        "online": lambda r: r["years"].get("online"),
+        "print": lambda r: r["years"].get("print"),
+        "formal_only": lambda r: r["years"].get("online", r["years"].get("print")),
+    }
+    for name, policy in policies.items():
+        alternative = [dict(r, year=policy(r)) for r in kept]
+        table = tabulate(alternative, windows, start=start, end=end)
+        table["changed"] = [{"id": a["id"], "from": a["year"], "to": b["year"]}
+                            for a, b in zip(kept, alternative) if a["year"] != b["year"]]
+        if name == "print_preferred":
+            table["fallback_ids"] = [r["id"] for r in kept if "print" not in r["years"]]
+        stats["date_scenarios"][name] = table
+    # A change in coverage is not a publication lag. Show the common cohort explicitly.
+    def period(y):
+        return next(([a, b] for a, b in windows if a <= y <= b), None)
+
+    stats["paired_dates"] = []
+    for r in kept:
+        dates = r["years"]
+        if "preprint" in dates and "print" in dates:
+            a, b = dates["preprint"], dates["print"]
+            stats["paired_dates"].append({"id": r["id"], "preprint": a, "print": b,
+                                          "lag_years": b - a, "from_window": period(a),
+                                          "to_window": period(b)})
+            if b < a:
+                notes.append(f"{r['id']}: preprint follows print. Review dates and version linkage.")
+    return stats
 
 
 def key(value):
@@ -760,8 +1003,194 @@ def candidate_pairs(rows, warnings):
             sorted(hits.items(), key=lambda item: (-len(item[1]), item[0]))]
 
 
+def drift_hints(rows, sources, duplicates, warnings, embedded=(), inline=None):
+    """Surface candidate renamings and collisions; never change labels or inclusion."""
+    years = {r["id"]: r["year"] for r in rows}
+    kept = [r for r in rows if r["duplicate_of"] in (None, "")]
+
+    def stats(ids):
+        ids = sorted(set(ids), key=str)
+        counts = Counter(years[i] for i in ids if years[i] is not None)
+        return {"ids": ids, "count": len(ids), "year_counts": {str(y): counts[y] for y in sorted(counts)},
+                "year_span": [min(counts), max(counts)] if counts else [],
+                "unknown_year": [i for i in ids if years[i] is None]}
+
+    groups, forms = defaultdict(list), defaultdict(lambda: defaultdict(set))
+    for d in duplicates:
+        groups[d["duplicate_of"]].append(d["id"])
+    clusters = [dict(stats([first] + copies), duplicate_of=first) for first, copies in groups.items()]
+    stop = set("a an the and in from for of with on to at or as by is are was using based".split())
+    title_term = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[-‐‑–][A-Za-z0-9]+)*|[\u3400-\u9fff]{2,}")
+    marker = re.compile(r"\b(?:is another name for|(?:is )?(?:also|formerly|previously) "
+                        r"(?:(?:known|referred to) as|called)|(?:is )?synonymous with|"
+                        r"renamed (?:to|as)|abbreviated as|aka)\b|"
+                        r"又称为?|亦称|也称为?|又名|又叫|旧名|原称|旧称|改称|简称|缩写为|即(?!使|将|可|便)", re.I)
+    acronym = re.compile(r"[(（]\s*([A-Z][A-Za-z0-9-]{1,11})\s*[)）]")
+    boundaries = re.compile(r"[\n\r,.;:，。；：!?！？()（）|\"“”]+")
+    pairs, meanings = {}, defaultdict(set)
+
+    def add(term, rid):
+        norm = key(term)
+        if 2 <= len(norm) <= 96 and norm not in stop and not norm.isdigit():
+            forms[norm][term].add(rid)
+
+    def scan(text, row, path, loc):
+        rid = row["id"]
+        for kind, pattern in (("alias", marker), ("acronym", acronym)):
+            for match in pattern.finditer(text):
+                prefix = text[max(0, match.start() - 96):match.start()].rstrip(" \t,，(（")
+                left = boundaries.split(prefix)[-1].strip()
+                if kind == "acronym":
+                    right = match[1]
+                    if len(re.findall("[A-Z0-9]", right)) < 2:
+                        continue
+                    # Require matching initials, so dates and parenthesized controls are not aliases.
+                    words = list(re.finditer(r"[a-zA-Z0-9]+|[\u3400-\u9fff]+", left))
+                    short = key(right.removesuffix("s"))
+                    if words and re.fullmatch(r"[\u3400-\u9fff]+", words[-1][0]):
+                        left = words[-1][0]
+                    else:
+                        seq = next((seq[-len(short):] for seq in
+                                    (words, [w for w in words if w[0].casefold() not in stop])
+                                    if "".join(w[0][0] for w in seq[-len(short):]).lower() == short), None)
+                        if not seq:
+                            continue
+                        left = left[seq[0].start():]
+                else:
+                    suffix = text[match.end():match.end() + 96].lstrip(" \t:：")
+                    right = boundaries.split(suffix)[0].strip()
+                if min(len(key(left)), len(key(right))) < 2 or key(left) == key(right):
+                    continue
+                add(left, rid)
+                add(right, rid)
+                label = "acronym" if match[0].casefold() in {"简称", "缩写为", "abbreviated as"} else kind
+                meanings[key(right)].add(key(left))
+                meanings[key(left)].add(key(right))
+                pair = pairs.setdefault((label, key(left), key(right)),
+                                        {"kind": label, "terms": [left, right], "examples": [], "ids": set()})
+                pair["ids"].add(rid)
+                if len(pair["examples"]) < 3:
+                    context = text[max(0, match.start() - len(left) - 3):match.end() + len(right) + 2].strip()
+                    pair["examples"].append({"id": rid, "source": path, "locator": loc, "text": context})
+
+    def scan_fields(fields, row, path, loc):
+        for name, value in fields.items():
+            if isinstance(value, str):
+                scan(value, row, path, f"{loc} {name}")
+
+    by_source = defaultdict(dict)
+    for r in kept:
+        by_source[r["source"]][r["locator"]] = r
+        if r.get("fulltext"):
+            by_source[r["fulltext"]].setdefault("PDF", r)
+        for term in r["keywords"] + title_term.findall(r["title"]):
+            add(term, r["id"])
+        if inline is not None:
+            scan_fields(inline[r["id"]], r, r["source"], r["locator"])
+        if r["source"] == "case.json" and not embedded:
+            scan(r["title"], r, r["source"], r["locator"] + " title")
+    for item in embedded:
+        loc = item["locator"]
+        if loc in by_source["case.json"]:
+            scan_fields(load_json(item["text"]), by_source["case.json"][loc], "case.json", loc)
+    for source in sources:
+        path, pages = source["path"], source["pages"]
+        records = by_source.get(path, {})
+        if not records:
+            continue
+        suffix = Path(path).suffix.lower()
+        if suffix in {".csv", ".tsv", ".json", ".jsonld", ".jsonl", ".ndjson", ".bib", ".bibtex"}:
+            # Isolate each field and row; never attribute a whole catalog to its first study.
+            try:
+                for loc, fields in source_rows("\f".join(p["text"] for p in pages), suffix, []):
+                    if loc in records:
+                        scan_fields(fields, records[loc], path, loc)
+            except (ValueError, csv.Error, RecursionError) as exc:
+                warnings.append(f"{path}: incomplete alias scan ({exc})")
+        elif "PDF" in records:
+            for page in pages:
+                scan(page["text"], records["PDF"], path, f"p.{page['page']}")
+        else:
+            lines = "\f".join(p["text"] for p in pages).split("\n")
+            starts = [i for i, line in enumerate(lines)
+                      if re.match(r"(?i)^[#*\t ]*(?:title|题名|标题)\s*[:：]", line)]
+            if len(starts) < 2:
+                starts = [0]
+            for a, b in zip(starts, starts[1:] + [len(lines)]):
+                loc = f"L{a+1}"
+                if loc in records:
+                    scan("\n".join(lines[a:b]), records[loc], path, f"{loc}-L{b}")
+
+    # A Chinese title may be a single unsegmented token. Revisit only explicit
+    # alias/keyword strings, without segmenting every possible fragment as a term.
+    chinese = {norm for norm in meanings if re.fullmatch(r"[\u3400-\u9fff]{2,}", norm)}
+    chinese.update(key(t) for r in kept for t in r["keywords"]
+                   if re.fullmatch(r"[\u3400-\u9fff]{2,32}", t))
+    lengths = sorted({len(term) for term in chinese})
+    for r in kept:
+        for run in re.findall(r"[\u3400-\u9fff]{2,}", r["title"]):
+            for length in lengths:
+                if length > len(run):
+                    break
+                for start in range(len(run) - length + 1):
+                    term = run[start:start+length]
+                    if term in chinese:
+                        add(term, r["id"])
+        words = list(title_term.finditer(r["title"]))
+        for i, word in enumerate(words):
+            for end in words[i+1:i+6]:
+                phrase = r["title"][word.start():end.end()]
+                if key(phrase) in forms:
+                    add(phrase, r["id"])
+    summaries = {norm: dict(stats(itertools.chain.from_iterable(group.values())), forms=sorted(group))
+                 for norm, group in forms.items() if len(group) > 1 or norm in meanings
+                 or len(next(iter(group.values()))) > 1}
+    for norm, summary in summaries.items():
+        if len(summary["forms"]) > 1:
+            summary["by_form"] = {form: stats(forms[norm][form]) for form in summary["forms"]}
+    ranked = sorted(summaries.values(), key=lambda t: (-t["count"], t["forms"]))
+    aliases = []
+    for (kind, left, right), pair in pairs.items():
+        # A shared abbreviation must not transfer every occurrence to every possible expansion.
+        pair["ambiguous"] = len(meanings[right]) > 1 or len(meanings[left]) > 1
+        pair["by_term"] = {term: summaries[norm] for term, norm in zip(pair["terms"], (left, right))
+                           if norm in summaries}
+        for norm in (left, right):
+            if len(meanings[norm]) == 1 and norm in summaries:
+                pair["ids"].update(summaries[norm]["ids"])
+        pair.update(stats(pair["ids"]))
+        aliases.append(pair)
+    aliases.sort(key=lambda p: (-p["count"], p["terms"]))
+    return {"candidate_only": True, "year_span": stats(r["id"] for r in kept)["year_span"],
+            "frequent_terms": [t for t in ranked if t["count"] > 1][:50],
+            "variants": [t for t in ranked if len(t["forms"]) > 1][:50],
+            "aliases": aliases, "duplicate_clusters": clusters}
+
+
 def distribution(rows):
     return dict(sorted(Counter(str(r["year"]) for r in rows if r["year"] is not None).items()))
+
+
+def inline_hints(records):
+    """Inspect supplied words only, never invent a mapping between two tag sets."""
+    rows, fields, warnings = [], {}, []
+    if not isinstance(records, list):
+        raise ValueError("Supply the index or a JSON array of coded records")
+    for i, r in enumerate(records):
+        if not isinstance(r, dict) or "id" not in r:
+            raise ValueError("Each record needs an id")
+        if not r.get("include", True) and r.get("duplicate_of") in (None, ""):
+            continue
+        row = record_for("--records", f"$/{i}", r)
+        row.update(id=r["id"], year=coded_dates(r)["year"], duplicate_of=r.get("duplicate_of"))
+        tags = r.get("raw_topics", r.get("topics", []))
+        if isinstance(tags, list):
+            row["keywords"].extend(t for t in tags if isinstance(t, str))
+        rows.append(row)
+        fields[r["id"]] = r
+    tabulate(rows)
+    duplicates = [r for r in rows if r["duplicate_of"] in fields]
+    return drift_hints(rows, [], duplicates, warnings, inline=fields)
 
 
 def profile(root):
@@ -805,17 +1234,108 @@ def profile(root):
     kept = [r for r in rows if not r["duplicate_of"]]
     if not kept:
         warnings.append("No usable records identified. Check supplied files and case.")
-    return {"version": 1, "case_id": case.get("case_id"),
+    return {"version": 2, "case_id": case.get("case_id"),
             "output_contract": case.get("output_contract"), "task_paths": tasks,
             "sources": sources, "case_records": embedded, "records": rows,
             "duplicates": duplicates, "review_pairs": review,
             "year_priority": PRIORITY, "raw_year_counts": distribution(rows),
             "year_counts": distribution(kept), "unknown_year": [r["id"] for r in kept if not r["year"]],
+            "drift_hints": drift_hints(rows, sources, duplicates, warnings, embedded),
             "cooccurrence": candidate_pairs(rows, warnings), "warnings": warnings}
 
 
+def brief_slices(stats):
+    """Keep full principal cells and condense repeated sensitivity tables for reading."""
+    def counts(table):
+        result = {"annual_n": [c["n"] for c in table["annual"]],
+                  "windows": [{"ids": c["ids"], "n": c["n"], "growth_pct": c["growth_pct"],
+                               "topic_n": {t: v["n"] for t, v in c["topics"].items()},
+                               "share_pct": {t: v["share_pct"] for t, v in c["topics"].items()},
+                               "delta_pp": {t: v["delta_pp"] for t, v in c["topics"].items()}}
+                              for c in table["windows"]],
+                  "unknown_year": table["unknown_year"], "outside_annual": table["outside_annual"],
+                  "outside_windows": table["outside_windows"]}
+        if "fallback_ids" in table:
+            result["fallback_ids"] = table["fallback_ids"]
+        return result
+
+    brief = dict(stats)
+    brief["date_scenarios"] = {name: dict(counts(table), changed=table["changed"])
+                               for name, table in stats["date_scenarios"].items()}
+    if "before_merge" in stats:
+        brief["before_merge"] = counts(stats["before_merge"])
+    brief["robustness"] = []
+    for test in stats["robustness"]:
+        item = dict(test)
+        if "shifted" in test:
+            item["shifted"] = [{"offset": s["offset"], "within_range": s["within_range"],
+                                "ids": [c["ids"] for c in s["windows"]]} for s in test["shifted"]]
+            boundary = item["boundary_shift"] = dict(test["boundary_shift"])
+            boundary["trials"] = [{"offset": s["offset"], "ids": [c["ids"] for c in s["windows"]]}
+                                  for s in boundary["trials"]]
+        brief["robustness"].append(item)
+    return brief
+
+
+def slice_command(argv, drift_only):
+    parser = argparse.ArgumentParser(
+        description="Read coded studies or an unscreened index. Print JSON to stdout only.")
+    parser.add_argument("--records", "--input", default="/app/work/trend_corpus.json",
+                        help="JSON list, file, or - for stdin; index defaults to candidate mode")
+    parser.add_argument("--slice", "--windows", nargs="?", const="", default="", metavar="RANGES",
+                        help="Inclusive ranges, e.g. 2019-2020,2021-2022")
+    parser.add_argument("--start", type=int, help="First covered year")
+    parser.add_argument("--end", type=int, help="Last covered year")
+    parser.add_argument("--width", type=int, default=2, help="Default window width in years")
+    parser.add_argument("--check-drift", action="store_true", help="Show index hints")
+    parser.add_argument("--brief", action="store_true", help="Shorten repeated scenario tables")
+    args = parser.parse_args(argv)
+    try:
+        source = args.records
+        if source == "-":
+            raw = sys.stdin.read()
+        elif source.lstrip().startswith(("[", "{")):
+            raw = source
+        else:
+            raw = Path(source).read_text(encoding="utf-8-sig")
+        obj = load_json(raw)
+        meta = obj if isinstance(obj, dict) else {}
+        hints = meta.get("drift_hints")
+        records = meta.get("records", obj)
+        if args.check_drift and hints is None:
+            hints = inline_hints(records)
+        if drift_only:
+            result = hints
+        else:
+            windows = []
+            if args.slice:
+                for pair in args.slice.split(","):
+                    m = re.fullmatch(r"\s*(\d{4})\s*[-:–]\s*(\d{4})\s*", pair)
+                    if not m:
+                        raise ValueError("Use --slice 2019-2020,2021-2022")
+                    windows.append((int(m[1]), int(m[2])))
+            result = compute_slices(records, windows, args.start, args.end,
+                                    args.width, candidate="sources" in meta)
+            if args.brief:
+                result = brief_slices(result)
+            if args.check_drift:
+                result["drift_hints"] = hints
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+    except (ValueError, OSError, TypeError, RecursionError) as exc:
+        parser.error(str(exc))
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = sys.argv[1:]
+    subcommand = argv[:1] == ["compute-slices"]
+    slice_mode = any(arg.split("=")[0] in ("--slice", "--windows") for arg in argv)
+    if subcommand or slice_mode or ("--check-drift" in argv and
+                                    not any(arg.split("=")[0] == "--out" for arg in argv)):
+        return slice_command(argv[1:] if subcommand else argv, not (subcommand or slice_mode))
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        "For screened records use compute-slices --help. "
+        "To read existing hints use --check-drift --records /app/work/trend_corpus.json."))
+    parser.add_argument("--check-drift", action="store_true", help="Also print drift hints")
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -831,6 +1351,8 @@ def main():
         json.dump(corpus, f, ensure_ascii=False, indent=2, allow_nan=False)
     summary = {k: corpus[k] for k in ("case_id", "output_contract", "year_counts", "unknown_year")}
     summary.update({k: len(corpus[k]) for k in ("sources", "records", "duplicates", "warnings")})
+    if args.check_drift:
+        summary["drift_hints"] = corpus["drift_hints"]
     print(json.dumps(summary, ensure_ascii=False))
 
 
