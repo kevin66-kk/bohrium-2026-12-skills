@@ -1,0 +1,34 @@
+name: weekly-skill
+version: "1.0.0"
+install_root: /skills/weekly-skill
+runtime:
+  python: ">=3.9"
+  python_packages: []
+  network_required: false
+  optional_programs:
+    - name: pdftotext
+      source: Poppler
+      resolution: PATH
+      interface: "pdftotext -layout -enc UTF-8 - -"
+      timeout_seconds_per_pdf: 45
+      fallback: "Bundled standard-library text-layer reader, no OCR."
+inputs:
+  mode: read-only
+  source: "Current case and original materials supplied by the organizer"
+  root: /input
+  case: /input/case.json
+  task: task.md
+components:
+  source: "Bundled scripts, protocol and synthetic example"
+  entry: /skills/weekly-skill/SKILL.md
+  workspace: /skills/weekly-skill/scripts/research_workspace.py
+  verifier: /skills/weekly-skill/scripts/verify_delivery.py
+  protocol: /skills/weekly-skill/references/deep-research-playbook.md
+  example: /skills/weekly-skill/examples/minimal_example/example.md
+work:
+  index: /app/work/research_index.json
+  trace: /app/work/research_trace.jsonl
+  diagnostics: /app/work/delivery_check.json
+agent_outputs:
+  structured: /app/output/result.json
+  editable: /app/output/deep_research_report.md

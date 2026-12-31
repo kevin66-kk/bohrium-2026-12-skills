@@ -1,0 +1,27 @@
+name: research-library-repair
+version: "1.0.0"
+runtime:
+  interpreter: "Python >=3.9"
+  dependencies: "Python standard library only"
+  install: "Mount the UTF-8 skill directory at /skills/weekly-skill"
+  network: false
+  services: []
+  invocation: "python -B"
+  encoding: UTF-8
+paths:
+  read_only:
+    - /input/case.json
+    - /input
+    - /skills/weekly-skill
+  work: /app/work
+  delivery: /app/output
+entrypoints:
+  inventory: /skills/weekly-skill/scripts/inventory_library.py
+  apply_or_search: /skills/weekly-skill/scripts/apply_library_plan.py
+  verify: /skills/weekly-skill/scripts/verify_delivery.py
+resources:
+  source: "Organizer-provided case, task description and actual local materials"
+  bundled: "Original Python helpers, governance guide and illustrative example"
+  filesystem: "Separate roots, single writer, regular files, atomic local rename and hard links within output"
+  storage: "Allow space for selected copies, work inventory, the largest staged file and logs"
+  limits: "No account access, network, OCR, password recovery, full PDF parsing or ACL replication"

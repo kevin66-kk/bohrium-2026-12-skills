@@ -1,0 +1,36 @@
+name: weekly-skill
+version: "1.0.0"
+root: /skills/weekly-skill
+runtime:
+  python: ">=3.9"
+  python_packages: []
+  network_required: false
+  encoding: UTF-8
+  optional_tools:
+    - name: pdftotext
+      source: Poppler
+      availability: "Use only when already on PATH and able to read stdin with -layout -enc UTF-8."
+      fallback: "Built-in basic PDF text extraction. Inspect glyphs, page order and omissions."
+    - name: pdfinfo
+      source: Poppler
+      availability: "Use only when already on PATH and able to read stdin."
+      fallback: "No separate PDF document properties."
+resources:
+  source: "Original local rules and Python standard library helpers bundled with this release."
+  entry: /skills/weekly-skill/SKILL.md
+  guide: /skills/weekly-skill/references/classification-taxonomy-guide.md
+  example: /skills/weekly-skill/examples/minimal_example/example.md
+  inventory: /skills/weekly-skill/scripts/profile_collection.py
+  organizer: /skills/weekly-skill/scripts/organize_collection.py
+  checker: /skills/weekly-skill/scripts/verify_delivery.py
+paths:
+  input_read_only: /input
+  scratch: /app/work
+  deliverables: /app/output
+  agent_writes:
+    - /app/output/result.json
+    - /app/output/classification_report.md
+conditions:
+  - "Use authorized local files. Keep each work order in separate work and output trees."
+  - "Requires space for full text inventory, copies and any requested restoration."
+  - "No external accounts, OCR engines, keys or case answers included."

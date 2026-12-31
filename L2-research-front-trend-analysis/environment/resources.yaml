@@ -1,0 +1,27 @@
+name: weekly-skill
+version: "1.0.0"
+runtime:
+  interpreter: "Python >= 3.9"
+  packages: []
+  network: false
+  installation: "Copy this UTF-8 package to /skills/weekly-skill. No package install."
+  source: "Bundled Python code, method notes and synthetic example."
+paths:
+  case: /input/case.json
+  task: /input/task.md
+  input_root: /input
+  profiler: /skills/weekly-skill/scripts/profile_trends.py
+  verifier: /skills/weekly-skill/scripts/verify_delivery.py
+  standards: /skills/weekly-skill/references/trend-analysis-standards.md
+  example: /skills/weekly-skill/examples/minimal_example/example.md
+  index: /app/work/trend_corpus.json
+  check: /app/work/delivery_check.json
+  result: /app/output/result.json
+  report: /app/output/trend_analysis.md
+permissions:
+  scripts_read: ["/input", "/app/work", "/app/output"]
+  scripts_write: ["/app/work"]
+  agent_write: ["/app/work", "/app/output"]
+limits:
+  pdf: "Embedded text only. Check physical pages, font mappings, reading order and scans."
+  inputs: "Use authorized local material. Database searches are prospective unless actually performed."

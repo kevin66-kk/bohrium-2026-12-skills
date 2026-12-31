@@ -1,0 +1,31 @@
+name: assess-topic-novelty
+version: "1.0.0"
+language: zh-CN
+entry: /skills/weekly-skill/SKILL.md
+runtime:
+  python: ">=3.9"
+  required_packages: []
+  network: false
+  installation: "整个目录按原结构挂载到 /skills/weekly-skill。两个脚本需同目录，使用 python -B。"
+  resources: "单进程、内存中处理全文，需容纳输入、解码文本及索引。不下载模型，不要求 GPU。"
+  optional_pdf: "若 PATH 已有 Poppler 的 pdftotext，优先按页抽取。否则使用包内标准库解析。无 OCR，不自动安装软件。"
+  budget: {model_requests: 64, seconds: 900, tokens_per_response: 16384}
+paths:
+  inputs: /input
+  case: /input/case.json
+  work: /app/work
+  output: /app/output
+scripts:
+  - path: /skills/weekly-skill/scripts/index_topic_sources.py
+    writes: [/app/work/topic_corpus.json]
+    reads: "案例、任务、给定原件。支持文本、Markdown、CSV、TSV、JSON、JSONL、BibTeX 及可提取文字的 PDF。"
+  - path: /skills/weekly-skill/scripts/verify_delivery.py
+    imports: [index_topic_sources]
+    writes: [/app/work/delivery_check.json]
+    reads: "实际案例、直接交付的 JSON 和 Markdown，索引可选。"
+agent_writes: [/app/output/result.json, /app/output/topic_novelty_assessment.md]
+references:
+  - /skills/weekly-skill/references/novelty-assessment-rubric.md
+  - /skills/weekly-skill/examples/minimal_example/example.md
+provenance: "包内自编脚本、评审规则和合成示例。正式证据、时间窗、约束与输出契约只取自当案。"
+maintenance: "契约或解析规则变化时复跑示例，抽查最近前作、引文定位、反证、类型边界和输出字节。"
