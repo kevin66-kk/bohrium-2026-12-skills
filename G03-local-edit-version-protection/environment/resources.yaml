@@ -1,0 +1,28 @@
+# 运行依赖说明。模型权限和可用工具以平台环境与本轮能力声明为准。
+runtime:
+  python: ">=3.9"
+  packages:
+    - Pillow>=9.1
+    - numpy
+paths:
+  skill: /skills/weekly-skill
+  input: /input
+  work: /app/work
+  output: /app/output
+inputs:
+  case: /input/case.json
+  task: /input/task.md
+  versions: /input/versions.json
+  capabilities: /input/capability_scope.json
+  images: "/input/**/*.png"
+optional:
+  model_tools: "使用本轮可用的图像编辑、局部重绘或生成工具"
+  fonts: [DejaVu Sans, Liberation Sans, Noto Sans CJK, Arial]
+  font_discovery: fc-list
+outputs:
+  contract: /input/case.json
+  metadata: /app/output/result.json
+  inspection: /app/work/version_inventory.json
+  instructions: /app/work/edit_blueprint.txt
+  audit: /app/work/pixel_audit.json
+  verification: /app/work/delivery_check.json

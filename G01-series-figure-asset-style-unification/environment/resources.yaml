@@ -1,0 +1,16 @@
+runtime:
+  language: python
+  version: ">=3.9"
+  required_packages: []
+  optional_packages: [CairoSVG, resvg_py, Pillow, fonttools, matplotlib, PyMuPDF]
+  optional_commands: [rsvg-convert, inkscape]
+  preview: "Use an available SVG renderer or a supported local drawing backend."
+paths:
+  skill: /skills/weekly-skill
+  input: /input
+  work: /app/work
+  output: /app/output
+capabilities:
+  svg_network_required: false
+  generation: "Discover permitted generation or edit tools at runtime from the case scope and tool registry."
+  secrets_required_by_scripts: false

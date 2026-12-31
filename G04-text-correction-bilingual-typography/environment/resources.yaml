@@ -1,0 +1,20 @@
+# Runtime paths follow the case contract. Availability is determined at run time.
+skill_root: /skills/weekly-skill
+input_root: /input
+work_root: /app/work
+output_root: /app/output
+inputs:
+  required: [case.json, task.md, original.png, font_rules.json, capability_scope.json]
+  optional: [terms.json]
+outputs:
+  figure: figure.png
+  labels_check: labels_check.json
+  metadata: result.json
+local_tools:
+  python: ">=3.9"
+  libraries: ["Pillow>=9.1"]
+  fonts: [TTF, TTC, OTF, OTC]
+  optional_ocr: [tesseract, pytesseract, rapidocr, rapidocr_onnxruntime, easyocr, paddleocr]
+  image_editing: "Use only available tools allowed by capability_scope.json"
+  network_required: false
+  bundled_assets: []

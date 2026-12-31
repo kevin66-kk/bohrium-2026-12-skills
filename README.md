@@ -34,3 +34,7 @@ Reusable, pure-text AI Agent Skills and deterministic verification scripts devel
 - [L2 研究前沿与趋势分析 (`challenge-073af7d3`)](./L2-research-front-trend-analysis/SKILL.md)
 - [L3 科研选题与创新性评估 (`challenge-041f89c5`)](./L3-research-topic-novelty-assessment/SKILL.md)
 - [L4 深度研究 Agent (`agent-f8fb8bda`)](./L4-deep-research-agent/SKILL.md)
+- [G01 科研绘图·系列图的素材与风格统一 (`challenge-c6011c12`)](./G01-series-figure-asset-style-unification/SKILL.md)
+- [G02 科研绘图·关系图的箭头校正与版面重排 (`challenge-1233bebf`)](./G02-relation-diagram-arrow-layout-correction/SKILL.md)
+- [G03 科研绘图·局部修改与连续版本保护 (`challenge-0000dcf9`)](./G03-local-edit-version-protection/SKILL.md)
+- [G04 科研绘图·文字修正与中英双语排版 (`challenge-f2630d48`)](./G04-text-correction-bilingual-typography/SKILL.md)

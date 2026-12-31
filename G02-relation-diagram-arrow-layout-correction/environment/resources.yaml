@@ -1,0 +1,27 @@
+name: correct-relation-diagrams
+runtime:
+  python: ">=3.9"
+  packages:
+    - "Pillow>=10.1"
+  fonts: "System fonts covering input labels, preferably Noto Sans CJK SC or Microsoft YaHei"
+  optional:
+    - "fontconfig for font discovery"
+    - "Platform-provided image generation or editing tool if permitted by the case"
+paths:
+  skill: /skills/weekly-skill
+  input: /input
+  work: /app/work
+  output: /app/output
+inputs:
+  - case.json
+  - task.md
+  - relations.json
+  - capability_scope.json
+  - original.png
+outputs:
+  contract: /input/case.json
+  metadata: /app/output/result.json
+  public_example: [figure.png, changes.md]
+local_rendering:
+  network: false
+  requires_gpu: false
