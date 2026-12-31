@@ -24,3 +24,7 @@ Reusable, pure-text AI Agent Skills and deterministic verification scripts devel
 - [P3 引用与事实核验 (`challenge-cbe96f01`)](./P3-citation-fact-verification/SKILL.md)
 - [PPT1 学术 PPT 生成与编辑 (`ppt-6ad93034`)](./PPT1-academic-ppt-generation-editing/SKILL.md)
 - [PPT3 论文转学术 PPT (`ppt-c7b80f0d`)](./PPT3-paper-to-academic-ppt/SKILL.md)
+- [PPT2 学术 PPT 模板与格式适配 (`ppt-710fbc72`)](./PPT2-academic-ppt-template-adaptation/SKILL.md)
+- [E3 实验参数优化建议 (`challenge-ec02b694`)](./E3-experimental-parameter-optimization/SKILL.md)
+- [M3 科研知识库问答 (`challenge-80dd5ddc`)](./M3-research-knowledge-base-qa/SKILL.md)
+- [M4 阅读批注与知识沉淀 (`challenge-c050aaed`)](./M4-reading-annotations-knowledge/SKILL.md)

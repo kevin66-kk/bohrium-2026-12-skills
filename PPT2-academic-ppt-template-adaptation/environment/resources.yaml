@@ -1,0 +1,31 @@
+version: "1.0"
+runtime:
+  python: ">=3.10"
+  encoding: UTF-8
+  skill_root: /skills/weekly-skill
+  input: /input
+  work: /app/work
+  output: /app/output
+  network_required: false
+libraries:
+  - {name: python-pptx, version: ">=1.0.2,<2", purpose: "读写可编辑 PPTX、布局和图表关系"}
+  - {name: Pillow, version: ">=10", purpose: "图片尺寸和 PNG 完整性"}
+  - {name: lxml, version: ">=4.9", purpose: "Office XML"}
+  - {name: XlsxWriter, version: ">=3.1", purpose: "图表内嵌工作簿"}
+  - {name: PyMuPDF, version: ">=1.23", purpose: "全文、图块、PDF 原位裁图、预览及字体检查"}
+  - {name: pypdf, version: ">=4", optional: true, purpose: "无 PyMuPDF 和 pdftotext 时的文本回退"}
+system:
+  - {name: LibreOffice Impress, version: "建议 7.4 或更新", command: "soffice 或 libreoffice", purpose: "无界面导出实际 PPTX 到 PDF"}
+  - {name: poppler-utils, version: "建议 22.12 或更新", optional: true, command: "pdftotext / pdftoppm", purpose: "文本及逐页 PNG 回退"}
+  - {name: fontconfig, optional: true, command: "fc-list / fc-match", purpose: "检查模板字体覆盖"}
+  - {name: fonts, source: "操作系统或许可使用的模板字族", purpose: "缺字时选本机可用的中英文字族并记录替换"}
+provisioning:
+  source: "在自备环境用 PyPI 或本地 wheel 仓库预置 Python 依赖，系统包由发行版提供。正式运行先核实实际可用程序，不假定已安装。"
+  python_install: "python -m pip install python-pptx==1.0.2 Pillow lxml XlsxWriter PyMuPDF pypdf"
+  debian_install: "apt-get install libreoffice-impress poppler-utils fontconfig fonts-noto-cjk"
+  offline: "离线复用可给 pip 指定 --no-index 和 --find-links 本地目录，系统包预装。脚本不自行安装。"
+  assets: "仅用案例授权的本地模板、待改稿、论文、图片和数据。提交包不附这些文件。"
+fallbacks:
+  - "PyMuPDF 缺失时仅能按可用工具回退文本和导出页 PNG。PDF 区域图可另用本机裁图工具取自原页，再以 path 传入。"
+  - "无 LibreOffice 时保留 PPTX 和渲染清单，披露缺失的导出与目检。"
+  - "模板缺失时核查原始材料并报告阻塞，禁止冒用空白模板。"

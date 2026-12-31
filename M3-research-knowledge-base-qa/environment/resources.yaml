@@ -1,0 +1,40 @@
+name: weekly-skill
+version: "1.0.0"
+language: zh-CN
+runtime:
+  python: ">=3.9"
+  encoding: UTF-8
+  required_packages: []
+  network: false
+  install: "整体挂载到 /skills/weekly-skill，保留两脚本同目录，用 python -B 调用，无需构建。"
+  source: "Python 标准库，随解释器提供。"
+paths:
+  skill: /skills/weekly-skill
+  readonly_input: /input
+  case: /input/case.json
+  work_index: /app/work/kb_index.json
+  work_check: /app/work/delivery_check.json
+  agent_result: /app/output/result.json
+  agent_report: /app/output/qa_report.md
+commands:
+  build: "python -B /skills/weekly-skill/scripts/index_kb.py --input /input --out /app/work"
+  verify: "python -B /skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work"
+optional_pdf_readers:
+  - package: PyMuPDF
+    import_names: [pymupdf, fitz]
+    tested_version: "2.1"
+    source: https://pypi.org/project/PyMuPDF/
+  - package: pypdf
+    import_names: [pypdf]
+    tested_version: "6.14.2"
+    source: https://pypi.org/project/pypdf/
+pdf_policy: "按顺序使用已有解析器。若需独立部署，可由管理员按许可从离线包安装任一个。脚本不联网或安装软件。均不可用则保留哈希与失败记录，不推断正文。"
+formats:
+  plain_lines: [md, txt, json, jsonl, csv, tsv, yaml, yml, bib, bibtex]
+  visible_html: [html, htm]
+  spreadsheet_cells: [xlsx]
+  page_text: [pdf]
+limits:
+  - "不含 OCR、私人账号、外部检索或出版商原件。"
+  - "全文索引在内存中构建。抽取顺序、缓存值、别名与版本候选需回看原文。"
+  - "无默认答案和固定文档数。运行时按实际工单补充交付物。"

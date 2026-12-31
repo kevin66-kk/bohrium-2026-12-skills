@@ -1,0 +1,36 @@
+name: bounded-parameter-optimization
+version: "1.0.0"
+language: zh-CN
+entry: /skills/weekly-skill/SKILL.md
+runtime:
+  python: ">=3.9"
+  required_packages: []
+  install: "将整个文本包安装至 /skills/weekly-skill，保留目录结构，使用 python -B。"
+  network: false
+  budget: {requests: 64, seconds: 900, tokens_per_response: 16384}
+  compute: "单机 CPU，原文、工作簿、可行点和淘汰记录在内存中；大域用 points 分块。"
+  optional_commands:
+    - {name: pdftotext, source: Poppler, use: "逐页保留版式抽取"}
+    - {name: pdftoppm, source: Poppler, use: "生成无文字页预览"}
+    - {name: tesseract, source: Tesseract, use: "本地 OCR，eng+chi_sim 语言数据"}
+  fallback: "不安装工具。标准库解析常规 PDF 文本流、部分单图页、ZIP/XML 工作簿。无文本或字形不可靠时按原页人工核实。YAML 按原文与行号保留。"
+paths:
+  input: /input
+  case: /input/case.json
+  work: /app/work
+  output: /app/output
+tools:
+  - path: /skills/weekly-skill/scripts/inspect_opt_inputs.py
+    writes: [/app/work/opt_inputs.json, /app/work/opt_scans/]
+    role: "只读输入，索引全文、SHA-256、契约、线索和扫描页。共用 verify_delivery.contract_fields。"
+  - path: /skills/weekly-skill/scripts/calc_param_opt.py
+    writes: []
+    role: "无状态 Python 库，CLI 使用参数或 stdin，结果到 stdout。"
+  - path: /skills/weekly-skill/scripts/verify_delivery.py
+    writes: [/app/work/delivery_check.json]
+    role: "只读契约与交付，报告结构错误和内容警告。"
+resources:
+  guide: /skills/weekly-skill/references/parameter-optimization-guide.md
+  example: /skills/weekly-skill/examples/minimal_example/example.md
+provenance: "随包算法与合成示例可离线复跑。所有真实阈值、报价口径和方法依据取自当案原件。"
+maintenance: "契约或算法变化时同步更新版本、示例和指南，复核边界值、扫描页、无解、舍入点、只读性。"

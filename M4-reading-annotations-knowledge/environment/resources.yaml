@@ -1,0 +1,34 @@
+name: curate-reading-annotations
+version: "1.0"
+language: zh-CN
+entrypoint: SKILL.md
+mount: /skills/weekly-skill
+runtime:
+  python: "3.9+"
+  core: Python standard library
+  commands:
+    - /skills/weekly-skill/scripts/extract_annotations.py
+    - /skills/weekly-skill/scripts/verify_delivery.py
+  network: false
+  needs_credentials: false
+  writes:
+    extract_annotations: [/app/work]
+    verify_delivery: [/app/work]
+    agent_deliverables: [/app/output]
+  limits:
+    model_requests: 64
+    seconds: 900
+    tokens_per_response: 16384
+pdf:
+  candidates:
+    - package: PyMuPDF
+      import_order: [pymupdf, fitz]
+      local_setup: "python -m pip install 'PyMuPDF>=1.24'"
+    - package: pypdf
+      local_setup: "python -m pip install 'pypdf>=4'"
+  ocr: false
+resources:
+  - references/annotation-curation-guide.md
+  - examples/minimal_example/example.md
+  - SUBMISSION.md
+provenance: "脚本与指南自编，示例为合成脱敏资料；无外网、凭证或预制答案。"
