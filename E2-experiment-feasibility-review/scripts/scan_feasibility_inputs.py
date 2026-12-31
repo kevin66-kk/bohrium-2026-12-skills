@@ -132,78 +132,263 @@ _KINDS = {
     "domain": r"domain|(?:parameter|device)[_ -]?(?:range|limits?)|参数域|量程|取值范围",
 }
 
+# These terms trigger a check of the original clause, never a resource status or verdict.
+_CLAUSES = {kind: re.compile(pattern, re.I) for kind, pattern in {
+    "footnote": r"脚注|尾注|表注|备注|附注|注[：:]|footnote|table[_ -]?note|^\s*(?:[*†‡※⁎¹²³]|notes?\s*[:：])",
+    "exclusive_window": r"独占|排他|不可并行|不可重叠|预约|开窗|关窗|时窗|exclusive|booking|time[_ -]?(?:slot|window)|no[_ -]?(?:overlap|parallel)",
+    "changeover": r"换料|换批|换样|清洗|灭菌|消毒|缓冲|切换|change[_ -]?over|sterili[sz]|cleaning|buffer|turnaround",
+    "pack_minimum": r"整包|起订|起购|最低采购|按包|每包|/包|包装|pack[_ -]?size|whole[_ -]?pack|min(?:imum)?[_ -]?(?:pack|order)|(?<![a-z])moq(?![a-z])",
+    "approval": r"审批|批准|批件|许可|备案|回执|危化|伦理|生物安全|approval|permit|ethic|bio[_ -]?safety|hazard|(?<![a-z])irb(?![a-z])",
+    "control": r"对照|空白组|基准组|质控|controls?(?![a-z])|blank[_ -]?(?:group|sample)|required[_ -]?qc",
+    "conservation": r"样本|样品|试剂|用量|余量|库存|守恒|留样|备用|损耗|单耗|重复数|sample|specimen|reagent|replicate|reserve|stock|balance|consumption",
+    "outsource_lead": r"外协|委外|外包|周转|交期|货期|outsourc|subcontract|lead[_ -]?time|turnaround",
+    "validation": r"复测|重测|复读|复验|(?:确认|验证|复核)(?:实|试)验|re[_ -]?(?:test|read|check|measure)|confirmatory|confirmation|validation",
+}.items()}
 
-def _table_hint(plans, path, locator, fields, candidate=False):
+
+def _escape(key):
+    return str(key).replace("~", "~0").replace("/", "~1")
+
+
+def _leaves(node, field=""):
+    """Use relative JSON pointer paths. Never splice a parent or sibling into a revision."""
+    if not isinstance(node, (dict, list)) or not node:
+        yield field, node
+        return
+    for key, value in (node.items() if isinstance(node, dict) else enumerate(node)):
+        if not field and key in (*_IDS, *_VERSIONS, "id", "output_contract"):
+            continue
+        yield from _leaves(value, field + "/" + _escape(key))
+
+
+class _Hints:
+    """Bound the retrieval index independently of the full, unabridged text copies."""
+    def __init__(self, manifest):
+        self.manifest = manifest
+        self.records = []
+        self.clipped = set()
+        self.counts = {}
+
+    def clause(self, path, locator, value, field=""):
+        text = value.strip() if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        if not text and not field:
+            return
+        hits = {}
+        for kind, pattern in _CLAUSES.items():
+            match = pattern.search(text)
+            if match:
+                hits[kind] = match.start()
+            elif field and pattern.search(field):
+                hits[kind] = 0
+        if not hits:
+            return
+        rows = self.manifest["clause_hints"]
+        if len(rows) >= 400 or all(self.counts.get((path, k), 0) >= 20 for k in hits):
+            self.clipped.add("clause_hints")
+            return
+        for kind in hits:
+            self.counts[path, kind] = self.counts.get((path, kind), 0) + 1
+        start = max(0, min(hits.values()) - 40)
+        hint = dict(path=path, locator=locator, kinds=list(hits), quote=text[start:start+160])
+        if field:
+            hint["field"] = field[:120]
+        rows.append(hint)
+
+    def candidate(self, plan, cells):
+        # Each entry is one independently located occurrence, including conflicting duplicates.
+        if plan.get("plan_id") is None and plan.get("version") is None:
+            return
+        if len(self.records) >= 48:
+            self.clipped.add("version_diffs")
+            return
+        fields = {}
+        for key, loc, value in cells:
+            if not key or key in (*_IDS, *_VERSIONS, "id"):
+                continue
+            if len(fields) >= 128:
+                self.clipped.add("version_diffs")
+                break
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            fields[key] = (loc, text[:160], hashlib.sha256(text.encode()).hexdigest())
+        self.records.append((plan, fields))
+
+    def groups(self):
+        # Compare records within one table first. Compare isolated files separately so that
+        # a short version index cannot accidentally be read as a partially empty protocol.
+        by_source = {}
+        for plan, fields in self.records:
+            loc = plan["locator"]
+            sheet = loc.rsplit("!", 1)[0] if plan["path"].lower().endswith(".xlsx") else ""
+            by_source.setdefault((plan["path"], sheet), []).append((plan, fields))
+        isolated = [rows[0] for rows in by_source.values() if len(rows) == 1]
+        for rows in [*by_source.values(), isolated]:
+            if len(rows) > 1:
+                by_plan = {}
+                for plan, fields in rows:
+                    by_plan.setdefault(str(plan.get("plan_id")), []).append((plan, fields))
+                singletons = []
+                for group in by_plan.values():
+                    if len(group) > 1:
+                        yield group
+                    else:
+                        singletons.extend(group)
+                if len(singletons) > 1:
+                    yield singletons
+
+    def finish(self):
+        diffs = self.manifest["version_diffs"]
+        for group in self.groups():
+            for field in dict.fromkeys(k for _, row in group for k in row):
+                if len(diffs) >= 80:
+                    self.clipped.add("version_diffs")
+                    break
+                if len({row[field][2] if field in row else None for _, row in group}) == 1:
+                    continue
+                entries = []
+                for plan, row in group:
+                    item = {k: plan.get(k) for k in ("plan_id", "version", "path", "locator")}
+                    if field in row:
+                        item["locator"], item["value"], _ = row[field]
+                    else:
+                        item["missing"] = True  # absent in this record, not necessarily in the case
+                    entries.append(item)
+                diffs.append(dict(field=field, entries=entries))
+        if self.clipped:
+            self.manifest["issues"].append(f"{', '.join(sorted(self.clipped))} 提示达到上限，须查完整提取本")
+
+
+def _table_hint(plans, path, locator, fields, hints, locations, candidate=False):
     pid = next((fields[k] for k in _IDS if fields.get(k)), None)
     ver = next((fields[k] for k in _VERSIONS if fields.get(k)), None)
     if candidate or _PLAN.search(path):
         pid = pid or fields.get("id")
     if pid or (ver and (candidate or _PLAN.search(path) or any(k in fields for k in _VERSION_IDS))):
         plans.append(dict(path=path, locator=locator, plan_id=pid, version=ver, structured=True))
+        hints.candidate(plans[-1], ((k, locations[k], v) for k, v in fields.items()))
 
 
-def _csv(plans, rec, text):
+def _csv(plans, rec, text, hints):
     path = rec["path"]
     delim = "," if path.lower().endswith(".csv") else "\t"
     limit = csv.field_size_limit()
     try:
         csv.field_size_limit(max(limit, len(text)))
         reader = csv.reader(io.StringIO(text, newline=""), delimiter=delim, strict=True)
-        rec["header"] = next(reader)
-        keys = [s.strip().lower() for s in rec["header"]]
+        keys = None
         rec["rows"] = 0
+        first = 1
         for row in reader:
+            lines = f"L{first}" + (f"-L{reader.line_num}" if reader.line_num > first else "")
+            first = reader.line_num + 1
+            locations = [f"{lines}:C{i}" for i in range(1, len(row)+1)]
+            for i, value in enumerate(row):
+                hints.clause(path, locations[i], value, keys[i] if keys and i < len(keys) else "")
+            if keys is None:
+                rec["header"] = row
+                keys = [s.strip().lower() for s in row]
+                continue
             rec["rows"] += 1
-            _table_hint(plans, path, f"L{reader.line_num}", dict(zip(keys, row)))
+            _table_hint(plans, path, f"L{reader.line_num}", dict(zip(keys, row)),
+                        hints, dict(zip(keys, locations)))
     finally:
         csv.field_size_limit(limit)
 
 
-def _index(manifest, rec, text, obj, before):
+def _text_hints(path, lines, hints, filename_version):
+    """Only align explicit version headings with simple, adjacent key/value lines."""
+    page, offset, pid, version = None, 0, None, filename_version
+    origin, cells = "file", []
+
+    def finish():
+        if version and cells:
+            hints.candidate(dict(path=path, locator=origin, plan_id=pid, version=version), cells)
+        cells.clear()
+
+    for n, line in enumerate(lines, 1):
+        if path.lower().endswith(".pdf") and re.fullmatch(r"\[p\.\d+\]", line):
+            page, offset = line[1:-1], n
+            continue
+        locator = f"{page}:L{n-offset}" if page else f"L{n}"
+        hints.clause(path, locator, line)
+        label = _LABEL.match(line)
+        if label:
+            if label[1].lower() in _IDS:
+                if pid is not None and pid != label[2]:
+                    finish()
+                    version = filename_version
+                pid = label[2]
+            else:
+                finish()
+                version, origin = label[2], locator
+        elif re.match(r"^\s*(?:#+|(?:方案|候选|plan|candidate)\s*|v\d)", line, re.I):
+            versions = list(_VERSION.finditer(line))
+            if versions:
+                finish()
+                version = (versions[0][1] or versions[0][0]) if len(versions) == 1 else None
+                origin = locator
+        elif version:
+            pair = re.match(r"^\s*[-*]?\s*([^:=：\n]{1,64}?)\s*[:：=]\s*(\S.*)", line)
+            if pair:
+                cells.append((pair[1].strip(), locator, pair[2].strip()))
+    finish()
+
+
+def _index(manifest, rec, text, obj, before, hints):
     """JSON pointers are exact. Plain text hints point to the extracted copy."""
     path = rec["path"]
     plans = manifest["plans"]
+    ext = Path(path).suffix.lower()
+    file_ver = _VERSION.search(Path(path).stem)
+    filename_version = (file_ver[1] or file_ver[0]) if file_ver and _PLAN.search(path) else None
 
     def walk(node, ptr, candidate=False, parent_id=None, version_list=False):
         if isinstance(node, list):
             for i, item in enumerate(node):
                 walk(item, f"{ptr}/{i}", candidate, parent_id, version_list)
         elif isinstance(node, dict):
-            label = next((node[k] for k in ("plan_id", "candidate_id", "id", "name") if k in node), parent_id)
+            label = next((node[k] for k in (*_IDS, "id") if k in node and type(node[k]) in (str, int)),
+                         parent_id if parent_id is not None else node.get("name"))
             ver = next((node[k] for k in _VERSIONS if k in node), None)
             if version_list and ver is None and "id" in node:
                 label, ver = parent_id, node["id"]
-            direct = candidate or any(k in node for k in ("plan_id", "candidate_id", *_VERSION_IDS))
+            if ptr == "#" and ver is None and filename_version:
+                ver = filename_version
+            direct = candidate or any(type(node.get(k)) in (str, int) for k in (*_IDS[:-1], *_VERSION_IDS))
             if (direct or (ver is not None and (label or _PLAN.search(path)))) and not _VERSION_GROUPS.intersection(node):
                 plans.append(dict(path=path, locator=ptr, plan_id=label, version=ver,
                                   structured=direct and ("name" not in node or
                                                         any(k in node for k in ("id", "plan_id", "candidate_id")))))
+                hints.candidate(plans[-1], ((f[1:], ptr + f, value) for f, value in _leaves(node)))
             for k, item in node.items():
                 if k == "output_contract":
                     continue
-                pointer = ptr + "/" + k.replace("~", "~0").replace("/", "~1")
+                pointer = ptr + "/" + _escape(k)
                 versions = k.lower() in _VERSION_GROUPS
-                group = versions or k.lower() in ("plans", "candidates", "candidate_plans", "方案")
+                group = versions or k.lower() in ("plans", "candidates", "candidate_plans", "方案", "候选方案")
                 if group and isinstance(item, dict) and all(isinstance(x, dict) for x in item.values()):
                     for key, child in item.items():
                         hint = {"version": key} if versions or _VERSION.fullmatch(key) else {"id": key}
                         if "version" in hint and set(_VERSIONS).intersection(child):
                             hint = {}
-                        ref = pointer + "/" + key.replace("~", "~0").replace("/", "~1")
+                        ref = pointer + "/" + _escape(key)
                         walk({**hint, **child}, ref, True, label if versions else None, versions)
                 else:
                     walk(item, pointer, group, label if versions else None, versions)
-        elif candidate and type(node) in (str, int):
-            if version_list:
-                plans.append(dict(path=path, locator=ptr, plan_id=parent_id, version=node, structured=True))
-            else:
-                plans.append(dict(path=path, locator=ptr, label=node))
+        else:
+            hints.clause(path, ptr, node, ptr.split("#/", 1)[-1])
+            if candidate and type(node) in (str, int):
+                if version_list:
+                    plans.append(dict(path=path, locator=ptr, plan_id=parent_id, version=node, structured=True))
+                else:
+                    plans.append(dict(path=path, locator=ptr, label=node))
 
-    walk(obj, "#", isinstance(obj, list) and bool(_PLAN.search(path)))
-    if path.lower().endswith((".csv", ".tsv")):
-        _csv(plans, rec, text)
     lines = text.splitlines()
-    file_ver = _VERSION.search(Path(path).stem)
+    if ext == ".json":
+        walk(obj, "#", isinstance(obj, list) and bool(_PLAN.search(path)))
+    elif ext in (".csv", ".tsv"):
+        _csv(plans, rec, text, hints)
+    elif ext != ".xlsx":
+        _text_hints(path, lines, hints, filename_version)
     if len(plans) == before:
         for n, line in enumerate(lines, 1):
             label = _LABEL.match(line)
@@ -268,7 +453,7 @@ def _column(number):
     return label
 
 
-def _xlsx(path, rec, issues, plans):
+def _xlsx(path, rec, issues, plans, hints):
     """Preserve raw cell values, text runs and formulas. Never evaluate a workbook."""
     lines = []
     with ZipFile(path) as book:
@@ -310,7 +495,9 @@ def _xlsx(path, rec, issues, plans):
                                 rec["formulas"] = True
                         else:
                             rendered.append(f"{address}={value}")
-                        fields[address.rstrip("0123456789")] = value
+                        col = address.rstrip("0123456789")
+                        fields[col] = value
+                        hints.clause(rec["path"], f"{sheet}!{address}", value, headers.get(col, ""))
                     if rendered:
                         lines.append("\t".join(rendered))
                     keys = {col: val.strip().lower() for col, val in fields.items()}
@@ -319,6 +506,7 @@ def _xlsx(path, rec, issues, plans):
                     elif headers:
                         _table_hint(plans, rec["path"], f"{sheet}!{number}",
                                     {headers[k]: v for k, v in fields.items() if k in headers},
+                                    hints, {k: f"{sheet}!{col}{number}" for col, k in headers.items()},
                                     bool(_PLAN.search(sheet)))
             except (KeyError, ET.ParseError, OSError, ValueError) as exc:
                 issues.append(f"{rec['path']} 工作表 {sheet} 读取不完整 {exc}")
@@ -351,10 +539,10 @@ def _pdf(path):
     return pages, "pypdf"
 
 
-def _extract(path, record, issues, plans):
+def _extract(path, record, issues, plans, hints):
     ext = path.suffix.lower()
     if ext == ".xlsx":
-        return _xlsx(path, record, issues, plans)
+        return _xlsx(path, record, issues, plans, hints)
     if ext == ".pdf":
         pages, record["reader"] = _pdf(path)
         if not pages:
@@ -392,7 +580,8 @@ def scan(root, out):
     copies.mkdir(exist_ok=True, parents=True)
     issues = []
     manifest = dict(case_id=None, output_contract=None, contract_fields=[], files=[],
-                    plans=[], contracts=[], issues=issues)
+                    plans=[], contracts=[], issues=issues, clause_hints=[], version_diffs=[])
+    hints = _Hints(manifest)
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root).as_posix()
         if path.is_symlink() or path.resolve() != path:
@@ -409,7 +598,7 @@ def scan(root, out):
                     digest.update(block)
             rec.update(sha256=digest.hexdigest(), bytes=path.stat().st_size)
             before = len(manifest["plans"])
-            content = _extract(path, rec, issues, manifest["plans"])
+            content = _extract(path, rec, issues, manifest["plans"], hints)
             if not content.strip() or "\x00" in content:
                 raise ValueError("文件为空或含 NUL")
             copy = copies / (rec["sha256"] + ".txt")
@@ -419,18 +608,21 @@ def scan(root, out):
             rec.update(text=copy.relative_to(out).as_posix(), lines=len(content.splitlines()))
             obj = None
             if path.suffix.lower() == ".json":
-                obj = _parse(content)
+                # Preserve original decimal spellings in hints, retain JSON types in the contract.
+                obj = _parse(content, parse_float=str)
                 if rel == "case.json":
-                    cid = obj.get("case_id") if isinstance(obj, dict) else None
+                    case = _parse(content)
+                    cid = case.get("case_id") if isinstance(case, dict) else None
                     if type(cid) not in (int, str) or not str(cid).strip():
                         raise ValueError("缺少有效 case_id")
-                    manifest.update(case_id=cid, output_contract=obj.get("output_contract"),
-                                    contract_fields=contract_fields(obj))
+                    manifest.update(case_id=cid, output_contract=case.get("output_contract"),
+                                    contract_fields=contract_fields(case))
                     if not manifest["contract_fields"]:
                         issues.append("case.json 未识别到 output_contract 字段，请核对原文")
-            _index(manifest, rec, content, obj, before)
+            _index(manifest, rec, content, obj, before, hints)
         except Exception as exc:
             issues.append(f"{rel} {type(exc).__name__} {str(exc)[:180]}")
+    hints.finish()
     if not any(Path(f["path"]).name.lower() == "task.md" for f in manifest["files"]):
         issues.append("未找到 task.md，请核对实际任务说明")
     if manifest["case_id"] is None:
@@ -453,6 +645,7 @@ def main(argv=None):
         data = scan(args.input, args.out)
         print(json.dumps(dict(status=data["status"], case_id=data["case_id"], files=len(data["files"]),
                               plan_hints=len(data["plans"]), contract_fields=data["contract_fields"],
+                              clause_hints=len(data["clause_hints"]), version_diffs=len(data["version_diffs"]),
                               issue_count=len(data["issues"]), issues=data["issues"][:5],
                               manifest=str(args.out / "input_manifest.json")), ensure_ascii=False))
         return int(data["status"] == "failed")

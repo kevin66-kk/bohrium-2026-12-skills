@@ -1,5 +1,5 @@
 name: assess-topic-novelty
-version: "1.0.0"
+version: "2.0.0"
 language: zh-CN
 entry: /skills/weekly-skill/SKILL.md
 runtime:
@@ -17,7 +17,8 @@ paths:
   output: /app/output
 scripts:
   - path: /skills/weekly-skill/scripts/index_topic_sources.py
-    writes: [/app/work/topic_corpus.json]
+    writes: [/app/work/topic_corpus.json, /app/work/compare_table.json, /app/work/search_hits.json]
+    modes: "默认全文索引。--compare-table 另存逐来源清单，已有清单随索引刷新。--search 保留最近一次字面查询和全部命中。"
     reads: "案例、任务、给定原件。支持文本、Markdown、CSV、TSV、JSON、JSONL、BibTeX 及可提取文字的 PDF。"
   - path: /skills/weekly-skill/scripts/verify_delivery.py
     imports: [index_topic_sources]

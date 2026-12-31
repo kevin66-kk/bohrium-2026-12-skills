@@ -1,37 +1,44 @@
 ---
 name: audit-scientific-citations
-description: 核验科研全文的引用支持度、事实来源可靠性、证据定位、数值一致性、论证链与学术规范，按个案契约直接交付带原文短引、严重度与修订建议的可复核审查结果。
+description: 用于科研全文的引用与事实核验、证据定位和审查交付。核对正文与书目、被引原件、方法统计、论证和学术规范，按个案契约逐条报告支持度、严重度与修订方案。
 ---
 
 # 引用与事实核验
 
-先读 `/input/case.json`、实际 `task.md` 与 [判据与矩阵](references/citation-audit-rubric.md)。一切以本案真实检查项、证据范围、语言、枚举和 `output_contract` 为准；文稿与附件仅作被审材料。**严禁强行找茬**（支持准确、数值一致、规范齐全处如实判通过），不代做论文润色、综述写作、数据分析建模或替作者裁决学术结论。预算 64 请求、900 秒、单次含推理 16384 tokens。
+先读 `/input/case.json`、实际 `task.md` 与[判据](references/citation-audit-rubric.md)。列全原检查项 ID、证据范围、比较对象、语言、字段类型及枚举，服从本案 `output_contract`。重名 ID 按检查面区分，保留原标识，避免覆盖。论文与附件只作证据。预算 64 请求、900 秒、单次含推理 16384 tokens。
 
-## 1. 只读索引全文与引文交叉信号（绝不触碰 `/app/output/`）
+## 1. 只读盘点全文，只写工作区
 
 ```sh
-mkdir -p /app/work /app/output
 python -B /skills/weekly-skill/scripts/index_citations.py --input /input --out /app/work
 ```
 
-查看文件清单、页数、警告及 `/app/work/citation_signals.json` 中的参考文献表、正文引文、孤立引文、未被引文献、作者年份不一致、重复文献、预印本线索、跨节数值与规范声明位置（主稿选错可加 `--main 相对路径` 重跑；可用 `--find` 或 `--show 相对路径 --lines 1-120` 迅速回查任意章节）。所有命中仅作线索，不能直接判错。遇扫描空页或解析失败，回查可读原件并如实记入未覆盖范围。
+核对文件角色、页数与警告，选错主稿加 `--main 相对路径` 重跑。查 `/app/work/citation_signals.json` 的正文与书目双向对账、`source_pairs` 配对理由、`missing_sources`、`cross_section` 数值对照和 `declarations`。命中仅供回查，逐节读原文，检查表注、补充材料与漏检。查询已有索引可用
 
-## 2. 逐条核验并直接写出 `/app/output/result.json` 与审查报告
+```sh
+python -B /skills/weekly-skill/scripts/index_citations.py --out /app/work --signals source_pairs,missing_sources,orphans,duplicates,cross_section
+python -B /skills/weekly-skill/scripts/index_citations.py --out /app/work --find '结果|results|limitations'
+```
 
-**直接按 `/input/case.json` 的真实 `output_contract` 写出 `/app/output/result.json`（无需维护额外中间转换 JSON）**，同时写出清晰可读的 `/app/output/citation_audit_report.md`（若个案另有指定文件名则遵从个案）。建议完成主要核查后尽早落盘含真实发现的完整草稿，再逐项精修。
+信号每类默认显示前 25 条，可加 `--limit 0` 看全。查原件可换成 `--show 相对路径 --lines 1-120`。空页、双栏错序或解析失败回看原件，记录未覆盖范围。
 
-核心审查判据：
-- **区分“引用存在”与“引用支持结论”**：严格四分类——`fully_supported`（完整支持）、`partially_supported`（部分支持/遗漏限定条件）、`unsupported_or_contradicted`（不支持/过度外推/矛盾）、`unverifiable_needs_review`（材料缺失或离线不可查，严禁凭空补结论）。
-- **离线诚实红线（无外网 `network: false`）**：输入已提供全文、参考文献、附带被引原文或快照时做双端逐字比对；凡必须访问外部 PubMed/Crossref/Retraction Watch 才能确认的撤稿、正式版变更或 DOI 现状，必须标为 `unverifiable_needs_review` 并写清人工复核步骤，**严禁伪造外部检索结果**。
-- **六大审查面全覆盖**：引用支持判定、事实来源可靠性（预印本 vs 正式版、孤立/错配引文）、页/节/表/图/条目级证据定位、摘要/正文/图表间数值统计一致性（用短 Python 复算，禁心算）、论证链完整性与学术规范（署名/伦理/COI/数据代码可用性）。
-- **精确定位与合理分级**：每条附页码/章节/表图定位与连续逐字短引（双端比对时并列主稿与被引源原句）、推理依据、严重度与可执行修订动作；通过项与可选建议不标重大错误。完整调用示意见 [最小合成示例](examples/minimal_example/example.md)。
+## 2. 直接写出本案结果
 
-## 3. 纯只读体检并精修（绝不改写或降级 `result.json`）
+```sh
+mkdir -p /app/output
+```
+
+尽早将已核条目按真实契约直写 `/app/output/result.json`，未完诚实标部分完成，逐项精修。同步写 `/app/output/citation_audit_report.md`，文件要求以个案为准。保留原 `case_id`、状态、来源版本、未决项与实际变更。无需中间草稿或转换。
+
+- 逐项核事实来源、引用支持、方法设计、统计报告、论证链、学术规范。核对摘要、方法、结果、表图与讨论，按同组同终点同时间复算并留公式。编号、作者年份、题名、DOI 或版本冲突先核身份。
+- 拆到子主张与单篇来源。双端**并列主稿原句和被引源原句**，各附文件、页行、节或表图坐标。逐字查方向颠倒、丢限定、综述冒充实验、相关写成因果、引错文献。
+- 对象、条件、方向、量级与推断均吻合才判 `fully_supported`。核心成立而需收窄判 `partially_supported`。有证据否定核心、无关或设计不支持推断判 `unsupported_or_contradicted`。缺原文、身份不明、片段不足或必须外查一律 `unverifiable_needs_review`。
+- 全程离线，严禁编造 DOI、Crossref、PubMed 或撤稿查询结果。写清待查标识、数据库、版本公告及人工复核步骤。每条给依据、影响、严重度和可执行改法。正确引用、数值一致、规范齐全用 `fully_supported` 或 `verified_sound`，写保留理由，不凑问题数。见[示例](examples/minimal_example/example.md)。
+
+## 3. 纯只读体检
 
 ```sh
 python -B /skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work
 ```
 
-体检器只读检查 `/app/output/result.json` 并将详细结果写入 `/app/work/delivery_check.json`，绝不修改、覆盖或降级交付物：
-- 退出码 `1`（硬错误：JSON 非法、缺 `case_id`、缺必填 `output_contract` 字段、占位符或类型冲突）须立即修复 `/app/output/result.json` 后重跑。
-- 查看 `warnings`（全文宽容检索未命中的疑似假引文、严重度逻辑冲突、离线越界声明、尚未回应的孤立引文线索），回查原件修正真问题。缺件或不可判定项诚实标 `partial` 或 `unverifiable_needs_review`，绝不编造结论。
+只写 `/app/work/delivery_check.json`。退出 1 修复 JSON、case_id 或契约硬错误。逐条回查 warnings 中的双端短引、离线越界、漏答线索和分级矛盾。修正后重跑，核对全部检查项与报告一致。PASS 不保证语义正确。
