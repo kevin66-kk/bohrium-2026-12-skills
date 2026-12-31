@@ -1,29 +1,28 @@
 name: versioned-feasibility-review
-version: "1.0.0"
+version: "2.0.0"
 language: zh-CN
 entry: SKILL.md
 runtime:
   python: ">=3.9"
-  install: "核心仅用 Python 标准库。三个脚本同目录，python -B -X utf8 调用。"
+  install: "将整个目录安装至 /skills/weekly-skill，保留 scripts 的同级文件。核心只用 Python 标准库，使用 python -B。"
   required_packages: []
   optional_pdf:
-    - {tool: pdftotext, provider: Poppler, use: "本地 PATH 可用时优先，保留页界"}
-    - {tool: pypdf, provider: "pypdf project", use: "本地可导入时后备"}
-  pdf_failure: "不自动安装。读取原页或列明不可读区域、影响和补件。"
+    - {tool: pdftotext, provider: Poppler, use: "优先使用 PATH 内的命令提取版面及页界"}
+    - {tool: pypdf, provider: pypdf, use: "若可导入则作为后备逐页提取"}
+  pdf_failure: "未安装解析器或扫描页无文本时提示查原页或补件，无自动安装和 OCR。"
   network: false
-  execution: "单进程 CPU，原文件只读，按文件流式哈希，解析与表格驻内存"
+  execution: "单进程 CPU，流式哈希，单文件及表格在内存解析。YAML 保留原文。XLSX 按工作表提取单元格原值、公式及缓存，不执行公式。"
   skill: /skills/weekly-skill
-  submission_entry: /app/submission/SKILL.md
   input: /input
   work: /app/work
   output: /app/output
   budget: {requests: 64, seconds: 900, tokens_per_response: 16384}
 scripts:
-  - {path: scripts/scan_feasibility_inputs.py, role: "登记原件、提取文本和索引版本与契约"}
-  - {path: scripts/evaluate_plans.py, role: "scan 或 eval，Decimal 计算与报告", imports: [scan_feasibility_inputs]}
-  - {path: scripts/audit_feasibility.py, role: "有理数复算与契约核对", imports: [evaluate_plans, scan_feasibility_inputs]}
+  - {path: scripts/scan_feasibility_inputs.py, role: "只读输入，写 work/input_manifest.json 和 work/text/"}
+  - {path: scripts/calc_feasibility.py, role: "无状态 Decimal 库和 CLI，只返回计算值"}
+  - {path: scripts/verify_delivery.py, role: "只读交付物，写 work/delivery_check.json", imports: [scan_feasibility_inputs]}
 references:
   - references/feasibility-checklist.md
 example: examples/minimal_example/example.md
-sources: "本包自带脚本、检查框架和合成示例。运行只用当案实际文件，外部工具可用性在运行时确认。"
-maintenance: "字段、判据或公式变动时同步更新手册和示例，独立复核算术与失败分支再发布。"
+sources: "包内脚本、检查表和合成示例。阈值与依据来自当案实际材料。"
+maintenance: "契约、判据或算法变化时同步修订示例，复测临界值、异常输入和只读边界。"

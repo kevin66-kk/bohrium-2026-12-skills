@@ -11,7 +11,7 @@ from statistics import fmean, median, stdev
 import sys
 
 sys.dont_write_bytecode = True
-from scan_experiment import family, number, sha256, sources, tables
+from scan_experiment import family, number, sha256, sources, tables, write_work_json
 
 try:
     import numpy as np
@@ -239,6 +239,38 @@ def address(index, row):
     return letters + str(row)
 
 
+def auto_mean_mappings(tabs):
+    """Only infer unambiguous, two-column pairs within a single workbook."""
+    readings, reports = defaultdict(list), defaultdict(list)
+    for name, tab in tabs.items():
+        cols = tab["columns"]
+        if len(cols) != 2 or not tab["header_row"] or tab.get("repeated_headers"):
+            continue
+        keys = [i for i, c in enumerate(cols) if role(c) in {"group", "sample", "batch", "well", "channel"}]
+        if len(keys) != 1:
+            continue
+        ki = keys[0]
+        key, field = cols[ki], cols[1-ki]
+        counts = Counter((type(v[ki]), str(v[ki])) for _, v in tab["rows"])
+        labels = {k for typ, k in counts if typ in (int, float, str) and k.strip()}
+        if not counts or len(labels) != len(counts):
+            continue
+        # Identical keys and metadata, including any separate unit rows. Never
+        # infer across differently labelled units or a missing subgroup.
+        signature = (key, frozenset(counts), tuple(tab["meta"]), tuple(tab["units"]))
+        if re.fullmatch(r"mean|average|avg|均值|平均数?|平均值", field, re.I):
+            if max(counts.values()) == 1:
+                reports[signature].append((name, field))
+        elif (min(counts.values()) > 1 and not role(field) and not X.search(field)
+              and not re.search(r"mean|average|avg|均值|平均|std|标准差|[()%（）\[\]/]", field, re.I)):
+            readings[signature].append((name, field))
+    for signature, targets in reports.items():
+        matches = readings[signature]
+        if len(matches) == len(targets) == 1:
+            (raw, reading), (summary, reported) = matches[0], targets[0]
+            yield raw, summary, signature[0], reading, reported
+
+
 class Diagnosis:
     def __init__(self, args, root, inv):
         self.args = args
@@ -291,8 +323,11 @@ class Diagnosis:
             self.issues[label+" 缺指定列 "+str(invalid)] = None
             return
         ix = {c: j for j, c in enumerate(cols)}
-        if wb and args.check_mean and sheet in args.check_mean[:2]:
-            self.mean_tables[rel][sheet] = t
+        if wb:
+            if args.check_mean and sheet in args.check_mean[:2]:
+                self.mean_tables[rel][sheet] = t
+            elif not args.check_mean and not args.sheet and len(cols) == 2 and metrics:
+                self.mean_tables[rel][sheet] = t
         for j, c in enumerate(cols):
             if c not in metrics and c not in roles and c != axis and any(CENSOR.search(str(v[j])) for _, v in rows):
                 self.warn({**root, "metric": c}, "censored_column", "列含删失符号，未自动定量",
@@ -424,11 +459,19 @@ class Diagnosis:
             for i, flagged in screen(y,s):
                 self.add("anomaly", loc[i], code="robust", raw=raw[i], reference_id=eid, **flagged)
 
-    def verify_means(self):
-        raw, summary, key, reading, reported = self.args.check_mean
-        if not self.mean_tables:
+    def mean_mappings(self):
+        if self.args.check_mean and not self.mean_tables:
             self.issues["未找到指定均值核对表，请检查 sheet 选择。"] = None
         for file, tabs in self.mean_tables.items():
+            if self.args.check_mean:
+                yield file, tabs, self.args.check_mean
+            else:
+                for mapping in auto_mean_mappings(tabs):
+                    yield file, tabs, mapping
+
+    def verify_means(self):
+        auto = not self.args.check_mean
+        for file, tabs, (raw, summary, key, reading, reported) in self.mean_mappings():
             groups = defaultdict(list)
             base = dict(file=file, sheet=next(iter(tabs)), metric=reported)
             if not all(tab in tabs and {key, col} <= set(tabs[tab]["columns"])
@@ -455,13 +498,13 @@ class Diagnosis:
                 val = number(dst[0]["raw"])
                 diff = val-mean
                 same = math.isclose(val, mean, rel_tol=1e-12, abs_tol=0)
-                self.add("comparison" if same else "anomaly", dst[0], code="mean_check", value=val,
+                self.add("comparison" if same else "anomaly", dst[0], code="mean_check", value=val, auto=auto,
                          recomputed=mean, delta=diff, related=src, n=len(src),
-                         threshold="指定键等权均值，相对容差1e-12仅防浮点噪声。另核口径、单位和舍入")
+                         threshold=("自动匹配，探索性" if auto else "指定键") +
+                                   "等权均值，相对容差1e-12仅防浮点噪声。另核口径、单位和舍入")
 
     def comparisons(self):
-        if self.args.check_mean:
-            self.verify_means()
+        self.verify_means()
         totals = Counter()
         for key, observations in self.cross.items():
             if len({loc["sheet"] for loc, _ in observations}) < 2:
@@ -674,11 +717,7 @@ def main():
             job.issues[issue] = None
             job.warn(dict(file=rel, sheet=None, metric="*"), "read_error", issue)
     data = job.finish()
-    args.out.mkdir(parents=True, exist_ok=True)
-    dest = args.out / "diagnostics.json"
-    pending = dest.with_suffix(".tmp")
-    pending.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n", encoding="utf-8")
-    pending.replace(dest)
+    dest = write_work_json(args.out, "diagnostics.json", data)
     print(json.dumps(dict(diagnostics=str(dest), tables=len(data["datasets"]), families=len(data["families"]),
                           index=data["index"], ambiguities=len(data["ambiguities"])), ensure_ascii=False))
 

@@ -9,6 +9,8 @@ import io
 import json
 from pathlib import Path
 import re
+import sys
+import tempfile
 
 
 FORMATS = {".pdf", ".md", ".markdown", ".txt", ".text"}
@@ -41,6 +43,8 @@ PAGE_LABEL = re.compile(r"(?im)^\s*(?:page\s*(\d+)\s*(?:of|/)\s*(\d+)"
 ABSTRACT_START = re.compile(r"^\**(?:background|context|aims?|objectives?|purpose|背景|目的)\**\s*[:：]", re.I)
 ABSTRACT_LABEL = re.compile(r"^\**(?:(?:materials? (?:and|&) )?methods?|design|results?|findings|conclusions?"
                             r"|方法|结果|结论)\**\s*[:：]", re.I)
+REF_LABEL = re.compile(r"\s*(?:\[(\d+)\]|(\d+)[.)](?=\s))")
+REF_GROUP = re.compile(r"\[(\d+(?:\s*[,，;]\s*\d+)*)\]")
 
 
 def decode(data):
@@ -49,6 +53,46 @@ def decode(data):
         if data.startswith(bom):
             return data.decode(encoding), encoding
     return data.decode("utf-8-sig"), "utf-8"
+
+
+def column_order(textpage, width, raw):
+    """Unweave interleaved prose columns only if every native line is accounted for."""
+    lines = [line for block in textpage.extractDICT()["blocks"] for line in block.get("lines", [])]
+    parts = ["".join(span["text"] for span in line["spans"]) + "\n" for line in lines]
+    if "".join(parts) != raw:
+        return raw
+    middle = width / 2
+    left, right, ordered = [], [], []
+
+    def prose(column):
+        return (len(column) >= 2 and any(len(parts[i].strip()) >= 10 for i in column)
+                and any(HEADER.match(parts[i]) or END.search(parts[i]) for i in column)
+                and not any("|" in parts[i] or "\t" in parts[i] for i in column))
+
+    def y(i):
+        return lines[i]["bbox"][1]
+
+    def flush():
+        sequence = sorted(left + right)
+        if prose(left) and prose(right) and left[-1] > right[0]:
+            a, b = sorted(left, key=y), sorted(right, key=y)
+            if y(a[0]) < y(b[-1]) and y(b[0]) < y(a[-1]):
+                sequence = a + b
+        ordered.extend(sequence)
+        left.clear()
+        right.clear()
+
+    for i, line in enumerate(lines):
+        x0, _, x1, _ = line["bbox"]
+        if x1 <= middle:
+            left.append(i)
+        elif x0 >= middle:
+            right.append(i)
+        else:
+            flush()  # Keep spanning headings, captions and footers in place.
+            ordered.append(i)
+    flush()
+    return "".join(parts[i] for i in ordered)
 
 
 def read_pdf(data, warnings, unchecked, name):
@@ -84,7 +128,15 @@ def read_pdf(data, warnings, unchecked, name):
                 try:
                     page = pages[i]
                     if engine == "pymupdf":
-                        text = texts[i] = page.get_text("text")
+                        layer = page.get_textpage(flags=getattr(pymupdf, "TEXTFLAGS_TEXT", 3))
+                        text = texts[i] = layer.extractText()
+                        if text and not page.rotation:
+                            try:
+                                texts[i] = column_order(layer, page.rect.width, text)
+                                if texts[i] != text:
+                                    warnings.append(f"{name} p.{i+1}: verify inferred two-column reading order")
+                            except Exception:
+                                warnings.append(f"{name} p.{i+1}: geometry unavailable, kept native text order")
                         if len(text.strip()) < 100 and hasattr(page, "get_image_info"):
                             if any(pymupdf.Rect(im["bbox"]).get_area() > page.rect.get_area() * .6
                                    for im in page.get_image_info()):
@@ -107,8 +159,12 @@ def read_pdf(data, warnings, unchecked, name):
     return texts, "+".join(sorted(readers)), problems
 
 
-def sentences(text):
+def sentences(text, section=None):
     """Yield half-open ranges into the exact extracted string, including internal line breaks."""
+    if section == "References" and REF_LABEL.match(text):
+        # Initials and publication titles belong to the same numbered entry.
+        yield 0, len(text)
+        return
     start = 0
     caption = CAPTION.match(text)
     for match in END.finditer(text):
@@ -144,7 +200,10 @@ def paragraphs(text, state, headings, file, page):
         ended = re.search(r"""[.?!。！？]["'”’)]?$""", prior) and not ABBR.search(prior)
         if caption and start is not None and not ended and caption.end() == len(body):
             caption = None  # The previous line may end in "See also".
-        separate = heading or sublabel or caption or table or re.match(r"^#{1,6}\s|^[-*•]\s", body)
+        entry = state["section"] == "References" and REF_LABEL.match(body)
+        if state["section"] == "References" and start is not None and REF_LABEL.match(text, start):
+            ended = False
+        separate = heading or sublabel or caption or table or entry or re.match(r"^#{1,6}\s|^[-*•]\s", body)
         if start is not None and (not body or separate or ended):
             yield start, loc, state["section"]
             start = None
@@ -185,6 +244,8 @@ QUESTION = r"\b(?:aim\w*|objectives?|goals?|question\w*|whether|investigat\w*|ex
 
 
 def hints(text, section):
+    if section == "References":
+        return "bibliography", ["reference_entry"]
     s = " ".join(text.split())
     roles = [kind for kind, pattern in ROLES.items() if re.search(pattern, s, re.I)]
     cues = list(roles)
@@ -207,7 +268,7 @@ def hints(text, section):
 
 
 TARGETS = {
-    "Abstract": {"Methods", "Results", "Discussion", "Conclusion"},
+    "Abstract": {"Methods", "Results", "Discussion", "Conclusion", "Tables", "Figures"},
     "Introduction": {"Methods", "Results", "Discussion"},
     "Methods": {"Results", "Tables", "Figures"},
     "Results": {"Tables", "Figures"},
@@ -225,7 +286,9 @@ def terms(text):
         prefix = "fig" if match[1].startswith(("fig", "图")) else "table"
         return " " + prefix + match[2] + " "
 
-    text = re.sub(r"(\bfig(?:ure)?\.?|\btable|图|表)\s*([sa]?\d+[a-z]?)", ref, text.lower())
+    text = re.sub(r"(?<=[a-z])[-\u00ad]\s*\n\s*(?=[a-z])", "", text.lower())
+    text = re.sub(r"(?<=\d)\s*[％%]", "%", text)
+    text = re.sub(r"(\bfig(?:ure)?\.?|\btable|图|表)\s*([sa]?\d+[a-z]?)", ref, text)
     features = set(re.findall(r"[a-z][a-z0-9-]{2,}|\d+(?:\.\d+)?%?", text)) - STOP
     for chars in re.findall(r"[\u3400-\u9fff]{2,}", text):
         features.update(chars[i:i+2] for i in range(len(chars)-1))
@@ -233,15 +296,25 @@ def terms(text):
 
 
 def link_candidates(rows):
-    """Sparse retrieval within a single file. Keep two candidates per target section."""
+    """Link explicit citation numbers; keep two lexical matches per target section."""
     index = defaultdict(list)
+    references = {}
     indexed_sections = set().union(*TARGETS.values())
     for i, row in enumerate(rows):
+        if row["section"] == "References":
+            label = REF_LABEL.match(row["text"])
+            if label:
+                references[label[1] or label[2]] = row["sentence_id"]
         if row["section"] in indexed_sections:
             for key in terms(row["text"]):
                 index[key].append(i)
     for row in rows:
         section = row["section"]
+        if references and section != "References":
+            numbers = (num for group in REF_GROUP.findall(row["text"]) for num in re.findall(r"\d+", group))
+            for num in dict.fromkeys(numbers):
+                if num in references:
+                    yield {"from": row["sentence_id"], "to": references[num], "shared": [f"[{num}]"]}
         if section not in TARGETS or (section == "Introduction" and "research_question" not in row["cues"]):
             continue
         matches = defaultdict(list)
@@ -258,32 +331,58 @@ def link_candidates(rows):
                 yield {"from": row["sentence_id"], "to": rows[i]["sentence_id"], "shared": matches[i]}
 
 
-def select(root, only, out):
+def select(root, only):
     if root.is_file():
         if only:
             raise ValueError("--only requires a directory")
-        return root.parent, [root]
+        metadata = [root.parent / name for name in ("case.json", "task.md", "task.txt")]
+        inventory = {p for p in metadata if p.is_file() and not p.is_symlink()}
+        return root.parent, [root], sorted(inventory | {root})
+    inventory = sorted((p for p in root.rglob("*") if p.is_file() and not p.is_symlink()),
+                       key=lambda p: p.as_posix())
     if only:
         paths = [(root / name).resolve() for name in only]
         for path in paths:
             path.relative_to(root)  # Reject paths outside the case.
     else:
-        paths = [p for p in root.rglob("*") if p.suffix.lower() in FORMATS
-                 and p.name.lower() not in {"task.md", "task.txt", "readme.md"}
-                 and p != out / "sentences.txt" and p.is_file() and not p.is_symlink()]
-    return root, sorted(set(paths), key=lambda p: p.as_posix())
+        paths = [p for p in inventory if p.suffix.lower() in FORMATS
+                 and p.name.lower() not in {"task.md", "task.txt", "readme.md"}]
+    return root, sorted(set(paths), key=lambda p: p.as_posix()), inventory
+
+
+def input_hashes(base, inventory, sources, unchecked):
+    """Reuse manuscript hashes and stream all other files, including task and attachments."""
+    known = {source["file"]: source["sha256"] for source in sources}
+    result = []
+    for path in inventory:
+        name = path.relative_to(base).as_posix()
+        if name not in known:
+            digest = hashlib.sha256()
+            try:
+                with path.open("rb") as handle:
+                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                known[name] = digest.hexdigest()
+            except OSError as exc:
+                unchecked.append(f"{name}: cannot hash input ({type(exc).__name__})")
+        result.append(dict(file=name, sha256=known.get(name)))
+    return result
 
 
 def check_manifest(base, paths, warnings, unchecked):
     """Flag explicit manuscript paths missing from a mixed-material case. Never open paths from JSON."""
     manifest = base / "case.json"
-    if not manifest.is_file():
-        return
+    if not manifest.is_file() or manifest.is_symlink():
+        warnings.append("No local case.json; check case ID and contract manually")
+        return {}
     try:
         case = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        if not isinstance(case, dict):
+            raise ValueError("case.json must be an object")
+        json.dumps(case, allow_nan=False)
     except (OSError, ValueError):
         unchecked.append("Cannot read case.json; verify required manuscripts")
-        return
+        return {}
     declared = set()
     def collect(value, key="", material=False):
         if isinstance(value, dict):
@@ -312,13 +411,14 @@ def check_manifest(base, paths, warnings, unchecked):
             warnings.append(f"Verify path: {name} vs {same[0]}")
         else:
             unchecked.append(f"{name}: declared file missing or not selected")
+    return case
 
 
-def build_map(root, only=None, out=Path(".")):
-    base, paths = select(root, only, out)
+def build_map(root, only=None):
+    base, paths, inventory = select(root, only)
     sources, pages, headings, rows, links = [], [], [], [], []
     warnings, unchecked = [], []
-    check_manifest(base, paths, warnings, unchecked)
+    case = check_manifest(base, paths, warnings, unchecked)
     if not paths:
         unchecked.append("No manuscript found (PDF/TXT/MD); verify case paths")
     n_paragraphs = 0
@@ -364,7 +464,7 @@ def build_map(root, only=None, out=Path(".")):
                 unchecked.append(f"{label}: possible missing pages ({marker[0].strip()})")
             for a, b, section in paragraphs(text, state, headings, name, number):
                 n_paragraphs += 1
-                for left, right in sentences(text[a:b]):
+                for left, right in sentences(text[a:b], section):
                     part = text[a+left:a+right]
                     value = part.strip()
                     if not value:
@@ -383,24 +483,16 @@ def build_map(root, only=None, out=Path(".")):
         if missing:
             warnings.append(f"{name}: headings not recognized or absent: {', '.join(missing)}; verify manually")
         links.extend(link_candidates(file_rows))
+    files = input_hashes(base, inventory, sources, unchecked)
     coverage = dict(total_pages=len(pages), total_paragraphs=n_paragraphs, total_sentences=len(rows),
                     sections=dict(Counter(r["section"] for r in rows)), unchecked=unchecked)
-    return dict(status="needs_review" if unchecked else "ok", input_root=str(base.resolve()), coverage=coverage, sources=sources,
+    return dict(case_id=case.get("case_id"), output_contract=case.get("output_contract"),
+                status="needs_review" if unchecked else "ok", input_root=str(base.resolve()),
+                input_files=files, coverage=coverage, sources=sources,
                 pages=pages, headings=headings, sentences=rows, links=links, warnings=warnings+unchecked)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, required=True, help="Case directory or one manuscript")
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--only", action="append", help="Select a relative manuscript path (repeatable)")
-    args = parser.parse_args()
-    out = args.out.resolve()
-    try:
-        paper = build_map(args.input.resolve(), args.only, out)
-    except ValueError as exc:
-        parser.error(str(exc))
-    out.mkdir(parents=True, exist_ok=True)
+def write_index(paper, out):
     (out / "paper_map.json").write_text(json.dumps(paper, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     with (out / "sentences.txt").open("w", encoding="utf-8") as handle:
         for r in paper["sentences"]:
@@ -410,7 +502,35 @@ def main():
     with (out / "links.tsv").open("w", encoding="utf-8") as handle:
         for link in paper["links"]:
             print(link["from"], link["to"], " ".join(link["shared"]), sep="\t", file=handle)
-    print(json.dumps({k: paper[k] for k in ("status", "coverage", "warnings")}, ensure_ascii=False))
+
+
+def in_delivery(directory):
+    return any(p.match("app/output") for p in (directory, *directory.parents))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, required=True, help="Case directory or one manuscript")
+    parser.add_argument("--out", type=Path, required=True, help="Work directory, separate from inputs and delivery")
+    parser.add_argument("--only", action="append", help="Select a relative manuscript path (repeatable)")
+    args = parser.parse_args()
+    root, out = args.input.resolve(), args.out.resolve()
+    targets = [out / name for name in ("paper_map.json", "sentences.txt", "links.tsv")]
+    if out.is_relative_to(root) or root in targets or in_delivery(out) or in_delivery(args.out.absolute()):
+        parser.error("--out must be a separate work directory outside input and /app/output")
+    try:
+        paper = build_map(root, args.only)
+        out.mkdir(parents=True, exist_ok=True)
+        # Replace work entries without following any previous file links.
+        with tempfile.TemporaryDirectory(dir=out) as temp:
+            write_index(paper, Path(temp))
+            for path in targets:
+                (Path(temp) / path.name).replace(path)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    summary = {k: paper[k] for k in ("case_id", "output_contract", "status", "input_files", "coverage", "warnings")}
+    summary.update(link_count=len(paper["links"]), paths=[str(path) for path in targets])
+    print(json.dumps(summary, ensure_ascii=sys.stdout.encoding != "utf-8"))
 
 
 if __name__ == "__main__":

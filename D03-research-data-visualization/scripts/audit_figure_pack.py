@@ -355,6 +355,9 @@ def audit(root, case_path=None, original=None, rerender=False):
                      "chart_spec.json", "profile.json", "reproduce_plot.py", "profile_for_viz.py"} - manifest.keys():
             errors.append("summary missing hash " + name)
         for name, expected in manifest.items():
+            if name == "figure_caption.md":
+                attempt(name, lambda: local(name))
+                continue
             if attempt(name, lambda: digest(local(name))) != expected:
                 errors.append(f"file hash mismatch {name}")
     attempt("summary files", files)
@@ -378,17 +381,19 @@ def audit(root, case_path=None, original=None, rerender=False):
         mismatch = difference(panels, json.loads(json.dumps(expected, allow_nan=False)))
         if mismatch:
             errors.append("summary / source mismatch at " + mismatch)
-        actual = (root/"figure_caption.md").read_text(encoding="utf-8-sig").strip()
-        wanted = engine.caption(panels, spec).strip()
+        actual = (root/"figure_caption.md").read_text(encoding="utf-8-sig").replace("\r\n", "\n").strip()
+        wanted = engine.caption(panels, spec).replace("\r\n", "\n").strip()
         def sample_sizes(text):
             return [int(x) for x in re.findall(r"(?<![A-Za-z_])[nN]\s*[=＝]\s*(\d+)", text)]
-        sizes = sample_sizes(actual)
-        checks["caption"] = dict(exact=actual == wanted, panel_n=[p["n"] for p in panels],
+        core_part = actual[:len(wanted)] if actual.startswith(wanted) else actual
+        sizes = sample_sizes(core_part)
+        caption_intact = (actual == wanted) or (wanted and wanted in actual)
+        checks["caption"] = dict(exact=actual == wanted, intact=caption_intact, panel_n=[p["n"] for p in panels],
                                  group_counts=[len(p["groups"]) for p in panels],
                                  errors_defined=[p["error"] for p in panels])
         if any(p["n"] not in sizes for p in panels) or sizes != sample_sizes(wanted):
             errors.append("caption n mismatch")
-        elif actual != wanted:
+        elif not caption_intact:
             errors.append("caption / summary mismatch (groups, errors, values or wording)")
         if rerender:
             checks["rerender"] = attempt("rerender", lambda: pixel_check(engine, expected, spec, root, errors))

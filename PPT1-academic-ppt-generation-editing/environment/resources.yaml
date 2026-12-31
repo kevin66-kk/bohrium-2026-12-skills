@@ -1,35 +1,30 @@
 name: academic-deck
-version: "1.0"
-purpose: "运行时资源说明，实际可用性以导入和命令探测结果为准"
-paths:
-  skill: /skills/weekly-skill
-  entry: /app/submission/SKILL.md
-  input: /input
-  work: /app/work
-  output: /app/output
-inputs:
-  required: [case.json, task.md, "research materials", "editable template.pptx"]
-  edit_only: "original starting .pptx"
-  source: "Organizer-provided runtime files, used locally for the assigned case"
-python:
-  version: "3.10+"
-  distribution: PyPI
-  required: ["python-pptx==1.0.2", "lxml>=4.9", "Pillow>=10"]
-  pdf: ["PyMuPDF>=1.24", "pypdf>=4"]
-  optional: ["matplotlib>=3.7", "openpyxl>=3.1"]
-  prepare_offline: >-
-    python -m pip install --no-index --find-links /path/to/wheels
-    python-pptx==1.0.2 lxml Pillow PyMuPDF pypdf matplotlib openpyxl
-system:
-  source: "Operating system packages and fonts licensed for this environment"
-  recommended: ["LibreOffice Impress 7.4+", "fontconfig", "template fonts", "CJK fonts"]
-  optional: ["poppler-utils (pdftoppm)"]
-  prepare_debian: "apt-get install libreoffice-impress fontconfig fonts-noto-cjk poppler-utils"
-  discovery: "PATH soffice or libreoffice, then standard Windows LibreOffice directories"
-fallback:
-  pptx: "Without python-pptx keep the text index and report generation failure"
-  pdf: "pypdf extracts text only in this workflow. PDF clips require PyMuPDF"
-  render: "LibreOffice exports PDF. PyMuPDF or pdftoppm rasterizes pages. Missing previews remain partial"
-  tables: "CSV/TSV use stdlib. No matplotlib means use native tables if permitted"
-  spreadsheet: "openpyxl indexes XLSX worksheets with formulas, no recalculation"
-network_required: false
+version: "2.0"
+language: zh-CN
+entrypoint: SKILL.md
+mount: /skills/weekly-skill
+runtime:
+  python: "3.9+"
+  commands:
+    - /skills/weekly-skill/scripts/inspect_deck_and_sources.py
+    - /skills/weekly-skill/scripts/build_and_render_deck.py
+    - /skills/weekly-skill/scripts/verify_delivery.py
+    - /skills/weekly-skill/scripts/audit_deck.py
+  network: false
+  needs_credentials: false
+  writes:
+    inspect: [/app/work]
+    verify_delivery: [/app/work]
+    build_and_render: [/app/output]
+  limits:
+    model_requests: 64
+    seconds: 900
+    tokens_per_response: 16384
+dependencies:
+  required: ["python-pptx>=0.6.23", "Pillow>=10.0"]
+  optional: ["PyMuPDF>=1.24 or pypdf>=4", "matplotlib>=3.7", "LibreOffice (soffice) for PDF/PNG rendering"]
+resources:
+  - references/academic-slide-standards.md
+  - examples/minimal_example/example.md
+  - SUBMISSION.md
+provenance: "脚本与规范自编，测试模板与案例均为合成材料；无外网、凭证或预制答案。"

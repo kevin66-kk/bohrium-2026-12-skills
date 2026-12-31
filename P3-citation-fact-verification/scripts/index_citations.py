@@ -582,22 +582,16 @@ def main():
     if not isinstance(case, dict):
         cli.error("case.json must be an object")
     index, signals = build_index(options.input, case, options.main)
+    index["output_contract"] = case.get("output_contract")
     write_json(target, index)
     write_json(options.out / "citation_signals.json", signals)
     for file in index["files"]:
         print(file["role"], file["path"], file["reader"], f"{file['pages']}p",
               f"{len(file['lines'])} lines")
-    print({k: len(v) for k, v in signals.items() if isinstance(v, list)})
+    print(json.dumps(dict(case_id=index["case_id"], output_contract_keys=list(case.get("output_contract", {}).keys()) if isinstance(case.get("output_contract"), dict) else case.get("output_contract"),
+                          signal_counts={k: len(v) for k, v in signals.items() if isinstance(v, list)}), ensure_ascii=False))
     for message in index["warnings"]:
         print("WARNING", message)
-    if options.init:
-        if options.init.exists():
-            print("Kept existing draft. Check case and locations before reuse.")
-        else:
-            sys.dont_write_bytecode = True
-            from verify_citation_audit import make_draft
-            write_json(options.init, make_draft(case, index), new=True)
-            print("Created", options.init)
 
 
 if __name__ == "__main__":

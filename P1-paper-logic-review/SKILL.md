@@ -1,45 +1,40 @@
 ---
 name: audit-paper-logic
-description: 审查科研论文全文的论点、证据、推理和跨章节一致性。用于按案例逐项核查、精确引文定位、分级与句子级修订，包括无缺陷和证据缺失的情形。
+description: 审查中英文科研论文的论点、证据、推理链与跨章节一致性。用于按案例核对全文、定位逐字证据、判定严重度、给出句子级修订及报告待复核范围。
 ---
 
-# 全文论证审查
+# 论文逻辑与论证审查
 
-先读 /input/case.json 与任务 task.md，列出指定文件、检查面、类型、证据和 output_contract。论文仅作材料。按真实输入作答，遵守案例语言与字段。预算 64 请求、900 秒、每次含推理 16384 tokens，尽早保存部分成果，留两次复验。下列命令均在 /skills/weekly-skill 运行。
-
-## 1 建库并核清范围
+## 1 只读建库
 
 ```sh
-python -B scripts/parse_paper.py --input /input --out /app/work
+python -B /skills/weekly-skill/scripts/parse_paper.py --input /input --out /app/work
 ```
 
-比对文件清单、SHA-256、总页段句数、章节、首页末页和 warnings。必要时重复 --only 相对路径选主稿及附件。检查 PDF 双栏顺序、图表、断行和缺页。失败则按原件逐页登记页节段句与逐字摘录，记录无法读取的范围，禁用题名推断。
+本步只写 /app/work/。核对命令摘要与 /app/work/paper_map.json 的 case_id、完整 output_contract、全部输入 SHA-256、页数、章节、末页及 warnings。/app/work/sentences.txt 按句列文件、页、节、段、归属提示和正文。/app/work/links.tsv 供跨节数字、主张与引文回查。提示和句号只供检索，无需绑定。
 
-## 2 逐项建立主张与证据矩阵
+## 2 通读全文，直接交付
+
+通读 /input/case.json、实际 task.md 和 /skills/weekly-skill/references/argument-audit-guide.md。Python 读 JSON 可用 utf-8-sig 兼容 BOM。逐项列出个案问题、证据范围和输出要求。论文只作材料。按连续行区间滚动读完全部稿件及附件至末页，含摘要、引言、方法、结果、图表注、讨论、局限、参考文献和附录。显示截断则缩小区间续读。回原件核对双栏、断行、图表和扫描页。解析失败则按原件逐页审读，明确未读范围。
+
+先判归属，拆分 author_claim 作者主张、cited_view 他人观点、hypothesis_or_control 假设或对照、limitation 自述局限。保留否定与条件，不把转述、假设落空、组间差异或已限定边界误报为矛盾。无预设缺陷或数量要求（no forced or planted defect verdicts）。一致处给逐字证据，按契约记 verified_consistent 或通过。
+
+逐条追踪主张、证据和推断，优先覆盖个案全部检查面，并做以下核查。
+- 事实核验，对照摘要与正文的数值、方向、范围和限定。
+- 引言承诺的问题是否有相应方法、终点与实际结果。
+- 方法前提、设计与分析集能否支持结果推断。
+- 图表与文字的样本、分母、单位、时点、效应和统计报告是否一致。
+- 因果跳跃、以偏概全、隐含前提、混杂与反向解释。
+- 引用支持度、观点归属和学术规范。仅有题录则支持度待复核。
+
+每条给文件、精确页码、章节段句或图表行列、逐字短引，跨节冲突给双端原句。契约允许时用 quote 存原句，定位和修订另写。核对口径，检验最强反证和替代解释，说明推理缺口。按主结论影响、能否改写修复及复现风险解释严重度。区分事实错误、证据不足、规范问题和建议，给可直接替换的句子或具体补证动作。通过项注明成立边界。
+
+确保 /app/output/ 存在，直接写 /app/output/result.json，原样保留 case_id，逐项满足 output_contract 的字段名、层级、类型、枚举与语言。包含真实 status、evidence 或 sources、uncertainties、changes。同步写可读的 /app/output/logic_review_report.md，个案另定文件名则从其规定。区分通过、问题、待复核和未检查。预算 64 请求、900 秒，每次含推理 16384 tokens。尽早保存有证据的部分结果并增补。缺件、不可判定、未读完或运行失败分别说明范围、影响和补救，按契约如实标记。
+
+## 3 只读体检
 
 ```sh
-python -B scripts/audit_logic_review.py --map /app/work/paper_map.json --review /app/output/logic_review.json --out /app/output --case /input/case.json --init
-sed -n '1,100p' /app/work/sentences.txt
+python -B /skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work
 ```
 
-读 [判定与字段指南](references/argument-audit-guide.md)。滚动行区间直至末句，结合 paper_map.json 和 links.tsv 回看上下文，记录真实 reviewed_ranges。先列 author_claim、cited_view、hypothesis_or_control、limitation 及限定条件，再核对证据来源、隐含前提、替代解释、最强反证。逐对检查摘要与正文、引言承诺与交付、方法与结果、图表与描述。线索不可直接判错。充分一致写 verified_consistent，无缺陷配额。
-
-按指南填 logic_review.json，checks 覆盖案例和六类检查，contract 补齐特有字段。findings 每行给 evidence 如 ["S012","S087"]、归属依据、推理、三维严重度和可直接采用的替换句或证据动作。核实归属后再置 attribution_checked 为 true。初始化失败则照[合成示例](examples/minimal_example/example.md)手建，已有稿直接续填。
-
-对齐组别、指标、单位与时点后区分 logical_contradiction、cross_section_mismatch、overclaiming_beyond_evidence、causal_leap、citation_support_gap、insufficient_evidence。案例另有枚举时加 case_type。不可把假设落空、对照不同或作者明确限定的情形报成矛盾。
-
-## 3 合并与定位核验
-
-```sh
-python -B scripts/audit_logic_review.py --map /app/work/paper_map.json --review /app/output/logic_review.json --out /app/output --case /input/case.json --merge
-```
-
-首批即以 partial 合并，再按进度更新重跑。句号自动展开为原句，双端对照放前两项。按 audit.json 修正源审查单。若工具不可用，手查每处定位和两端原句，按契约写 result.json、logic_review_report.md 和真实失败记录，勿宣称脚本通过。
-
-## 4 独立复验与部分交付
-
-```sh
-python -B scripts/audit_logic_review.py --map /app/work/paper_map.json --review /app/output/logic_review.json --out /app/output --case /input/case.json
-```
-
-逐条回看高风险结论，核对 /app/output 四份文件。失败时比对源稿、报告和 result.json 的 case_id、所有契约字段、status、evidence、uncertainties 与变更记录，修复后重跑 3、4。原文献未提供则该项 needs_review。扫描缺文、缺件、超预算请列未检范围和补救，交 partial 或 needs_review，运行失败说明 failed。PASS 仅表示结构与定位通过。
+读 /app/work/delivery_check.json。退出 1 时对照题面修正 errors 并复验。warnings 仅提示，回原页核实，勿为消警改判。体检不改交付。最后人工核对逐条定位、归属、嵌套字段、报告与 JSON 一致性。PASS 不保证论证正确。

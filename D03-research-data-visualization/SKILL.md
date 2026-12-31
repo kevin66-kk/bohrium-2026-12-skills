@@ -54,7 +54,7 @@ python -B "$S/audit_figure_pack.py" --dir "$O" --case "$C" --source "$DATA" --re
   2. **PDF / SVG 矢量规范**：单页、TrueType 字体嵌入且 0 Type 3、尺寸匹配、颜色与规格一致；
   3. **色觉与灰度可辨性**：检查模拟灰度亮度差及红绿色盲区分度；
   4. **图-数-注-契约一致**：按快照重算各面板统计量与 `n`，逐项比对 `plot_data_summary.json`、`figure_caption.md`、文件 SHA-256 及 `result.json` 全部必需字段。
-- 若 `audit.json` 报 FAIL，按 `errors` 逐条修正 `chart_spec.json` 或补全 `result.json` 中待填契约字段（注意脚本不会静默覆盖已有手写 `result.json`，会在 `result.draft.json` 保留草稿供核对）后重跑审计直到 PASS。
+- 若 `audit.json` 报 FAIL，按 `errors` 逐条修正 `chart_spec.json` 或补全 `result.json` 中待填契约字段（注意脚本不会静默覆盖已有手写 `result.json`，会在 `result.draft.json` 保留草稿供核对）后重跑审计直到 PASS。保留 `figure_caption.md` 原自动统计段不篡改的前提下，可在其末尾自由追加科研解读、实验条件与统计局限说明；若任务需要多图件或定制专项图型，另用可复跑 Matplotlib 脚本输出高分辨 PNG/PDF/SVG（`dpi>=300`、白底无 Alpha、TrueType 字体、色盲友好配色）并直接按 `/input/case.json` 契约完整填写 `/app/output/result.json`。
 
 ## 4 失败与边界兜底
 

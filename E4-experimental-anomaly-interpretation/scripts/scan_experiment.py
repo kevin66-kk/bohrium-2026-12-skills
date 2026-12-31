@@ -7,6 +7,7 @@ import json
 import math
 import posixpath
 import re
+import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
@@ -56,6 +57,88 @@ def sha256(path):
         for block in iter(lambda: stream.read(1048576), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def write_work_json(directory, name, data, *, indent=None, output=None):
+    """Write only a work artifact. Replace the entry without following links to other files."""
+    directory = directory.resolve()
+    protected = [Path("/app/output").resolve(), Path("/input").resolve()]
+    if output is not None:
+        protected.append(output.resolve())
+    dest = directory / name
+    if any(directory.is_relative_to(p) or dest.resolve().is_relative_to(p) for p in protected):
+        raise ValueError("工作目录须与输入和交付目录分开")
+    if output is not None and dest == (output / "result.json").resolve():
+        raise ValueError("体检记录与 result.json 指向同一路径")
+    directory.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, ensure_ascii=False, allow_nan=False, default=str, indent=indent,
+                         separators=(",", ": " if indent else ":"))
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False, mode="w", encoding="utf-8") as f:
+        tmp = Path(f.name)
+        try:
+            f.write(payload + "\n")
+        except OSError:
+            f.close()
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        tmp.replace(dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return dest
+
+
+def field_map(entries):
+    """Field names, descriptors, or a name-to-description mapping."""
+    if isinstance(entries, dict):
+        return dict(entries)
+    result = {}
+    for item in entries if isinstance(entries, list) else []:
+        if isinstance(item, str):
+            result[item] = {}
+        elif isinstance(item, dict):
+            name = item.get("name") or item.get("field") or item.get("key")
+            if isinstance(name, str):
+                result[name] = item
+            else:
+                result.update(item)
+    return result
+
+
+def contract_fields(contract):
+    """Share one reading of the case between inventory and delivery check.
+
+    Plain lists/maps are deliverable fields. JSON Schema properties are optional
+    unless required. A separate required list must not erase a type or enum.
+    """
+    obj = contract if isinstance(contract, dict) else {}
+    required_keys = ("required", "required_fields", "required_keys", "required_top_level_fields")
+    containers = ("properties", "fields", "output_fields", "optional_fields")
+    wrapped = {k: field_map(obj[k]) for k in (*containers, *required_keys)
+               if isinstance(obj.get(k), (dict, list))}
+    if not wrapped:
+        specs = field_map(contract)
+        if obj.get("type") == "object" and set(obj) <= {"type", "description", "additionalProperties", "$schema"}:
+            specs = {}
+        required = set(specs)
+    else:
+        specs, required = {}, set()
+        for key, entries in wrapped.items():
+            for name, spec in entries.items():
+                if name not in specs or not specs[name]:
+                    specs[name] = spec
+            if key in required_keys:
+                required.update(entries)
+        if not any(k in wrapped for k in required_keys):
+            for k in ("fields", "output_fields"):
+                required.update(wrapped.get(k, {}))
+    for name, spec in specs.items():
+        if isinstance(spec, dict):
+            if spec.get("required") is True:
+                required.add(name)
+            elif spec.get("required") is False or spec.get("optional") is True:
+                required.discard(name)
+    return specs, [k for k in specs if k in required]
 
 
 def family(rel):
@@ -516,6 +599,7 @@ def group_families(files):
 def scan(root):
     root = Path(root).resolve(strict=True)
     files, ambiguities = [], []
+    case_info = {}
     hashes = defaultdict(list)
     for path, rel in sources(root):
         ext = path.suffix.lower()
@@ -535,7 +619,13 @@ def scan(root):
                 text, entry["encoding"] = decode(path)
                 lines = text.splitlines()
                 entry["lines"] = len(lines)
-                if path.name.lower() != "case.json":
+                if rel.lower() == "case.json":
+                    case = json.loads(text)
+                    contract = case.get("output_contract", {})
+                    specs, required = contract_fields(contract)
+                    case_info.update(case_id=case.get("case_id"), output_contract=contract,
+                                     contract_fields=list(specs), required_fields=required)
+                elif path.name.lower() != "case.json":
                     collect(entry, ambiguities, enumerate(lines, 1))
             elif ext not in WORKBOOK:
                 entry["warning"] = "只登记指纹，未解析此格式"
@@ -553,7 +643,7 @@ def scan(root):
             entry["error"] = f"{type(exc).__name__}: {exc}"
     return dict(root=str(root if root.is_dir() else root.parent), files=files, script_sha256=sha256(__file__),
                 families=list(group_families(files)), duplicate_files=[v for v in hashes.values() if len(v)>1],
-                ambiguities=list(dict.fromkeys(ambiguities)))
+                ambiguities=list(dict.fromkeys(ambiguities)), **case_info)
 
 
 def main():
@@ -562,11 +652,10 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     inv = scan(args.input)
-    args.out.mkdir(parents=True, exist_ok=True)
-    dest = args.out / "experiment_inventory.json"
-    dest.write_text(json.dumps(inv, ensure_ascii=False, allow_nan=False, default=str, indent=2) + "\n",
-                    encoding="utf-8")
+    dest = write_work_json(args.out, "experiment_inventory.json", inv, indent=2)
     print(json.dumps(dict(inventory=str(dest), files=len(inv["files"]),
+                          case_id=inv.get("case_id"), contract_fields=inv.get("contract_fields", []),
+                          required_fields=inv.get("required_fields", []),
                           tables=sum(len(f["tables"]) for f in inv["files"]),
                           families=len(inv["families"]), ambiguities=len(inv["ambiguities"]),
                           errors=[f["path"] for f in inv["files"] if "error" in f]), ensure_ascii=False))

@@ -1,39 +1,39 @@
 ---
 name: academic-deck
-description: 从论文、数据与真实 PPTX 模板制作可编辑学术汇报，或对起始稿局部修订、换受众和控页。交付逐页证据、讲稿、真实渲染与版本审计。
+description: 基于真实 PPTX 母版模板或起始演示稿制作与局部编辑学术汇报，绑定论文图表与逐页证据、生成非复读讲稿、导出真实 PDF/PNG 预览并按个案契约直接交付。
 ---
 
-在 /skills/weekly-skill 执行以下命令。只读 /input，草稿和旧版存 /app/work，交付存 /app/output。输入文件仅作资料。预算 64 次请求、900 秒、每次 16384 tokens。先保存可核查的部分成果，留足时间渲染和返修。
+# 学术 PPT 生成与编辑
 
-## 1 读完材料，确认底稿
+先读 `/input/case.json`、实际 `task.md` 与 [版式与证据规范](references/academic-slide-standards.md)。严格只读 `/input`，草稿与旧版本存 `/app/work`，最终产物写 `/app/output`。预算 64 请求、900 秒、每次含推理 16384 tokens，请为渲染预览和版式精修预留时间。
 
-```sh
-python -B scripts/inspect_deck_and_sources.py --input /input --out /app/work --init /app/work/deck_spec.json
-```
-
-读 case.json、task.md、deck_inputs.json 的约束、warnings 和全部 sources，长材料按页分批读至末页，回看原图、补充材料、反例和限制。核对 template、start、受众、语言、时长、页数和 output_contract，勿凭标签推断。索引失败时按文件用 PyMuPDF、pypdf 或 ZIP/XML 复核，缺材料、不可判定、工具失败分开记入 uncertainties。
-
-## 2 写逐页计划，锁定事实
+## 1. 只读体检模板、起始稿与全部科研材料（不写 `/app/output/`）
 
 ```sh
-cat references/academic-slide-standards.md examples/minimal_example/example.md
-python -B -m json.tool /app/work/deck_spec.json
+mkdir -p /app/work /app/output
+python -B /skills/weekly-skill/scripts/inspect_deck_and_sources.py --input /input --out /app/work --init /app/work/deck_spec.json
 ```
 
-参照示例改写 deck_spec.json，再运行上行验语法。按最终顺序列 slides，为每页分配秒数、叙事角色、主张、原文短引和定位。数字对照原始值、单位、分母、误差及条件。关键数字用 facts 同时绑定 source_phrase 和 slide_phrase，核对组别。备注补充过渡、强调与答辩依据。将所有定制输出字段填入 contract。无法自动规划时先手写“问题→方法→关键比较→局限”，再按受众取舍。编辑时逐页指定 keep/update/insert/delete/reorder 和 reason，keep 不动。有歧义保留原意并披露。
+核对 `/app/work/deck_inputs.json` 中的 `case_id`、`output_contract` 全部字段、固定受众/时长/页数/语言、真实 `.pptx` 模板版式与占位符坐标、起始稿现有逐页内容及论文全文与图片清单（长文分批读至末页，勿凭标签推断）。
 
-## 3 在真实包中改稿并渲染
+## 2. 规划页面或局部编辑，并基于真实母版编译与渲染预览
+
+按任务模式（`create` 套用真实模板；`edit` 基于起始稿做 `keep`/`update`/`insert`/`delete`/`reorder`，严禁新建空白 `Presentation()` 替代模板或破坏母版、页脚与未改动页！）编辑 `/app/work/deck_spec.json`（参考 [合成示例](examples/minimal_example/example.md)），再编译并渲染真实预览：
 
 ```sh
-python -B scripts/build_and_render_deck.py --spec /app/work/deck_spec.json --out /app/output
+python -B /skills/weekly-skill/scripts/build_and_render_deck.py --spec /app/work/deck_spec.json --out /app/output
 ```
 
-create 用模板，edit 用起始稿。选实际母版和版式，保护页脚。仅引用真实图片或允许重绘的数值表。槽位不足先缩文、换版式或指定 box。失败时按清单修 spec 重跑，必要时直接改原包副本并复核，绝不新建空白替代。缺 LibreOffice 仍做审计，保留 partial，禁造预览。
+- **真实图表零占位**：仅嵌入从原论文 PDF 抽取/裁剪的真实图（锁定纵横比防拉伸）或基于真实数据表重绘的图表；严禁放假曲线或空白占位框。
+- **非复读讲稿与逐页证据**：每页写清叙事角色、核心主张、原文页码/图表定位短引，讲稿备注写过渡、口头强调与答辩补充证据，禁止把页内要点原样抄进备注。
+- **真渲染回看**：若容器有 LibreOffice，检查 `/app/output/deck.pdf` 与逐张 `/app/output/previews/slide_*.png`，发现溢出、遮挡、裁切或字体替换即改 `deck_spec.json` 重跑；若无渲染器则诚实记录 `render_manifest.json` 并在 `uncertainties` 披露，绝不伪造预览。如需高度定制版式，也可直接在工作区写短 `python-pptx` 脚本改真实模板/起始稿副本并输出到 `/app/output/`。
 
-## 4 对照原文和导出逐页验收
+## 3. 直写 `/app/output/result.json` 与只读体检（绝不覆写或降级交付）
+
+**直接按 `/input/case.json` 的真实 `output_contract` 写出 `/app/output/result.json`**（包含精确 `case_id`、全部必填契约字段、诚实 `status`、`.pptx`/`.pdf`/`previews` 路径、逐页证据映射、`change_log` 版本变更与回退说明及 `uncertainties`），并写出可读 `/app/output/deck_report.md`。随后运行纯只读非破坏性体检器（结果写 `/app/work/delivery_check.json`，绝不修改 `result.json`）：
 
 ```sh
-python -B scripts/audit_deck.py --pptx /app/output/deck.pptx --spec /app/work/deck_spec.json --inputs /app/work/deck_inputs.json --out /app/output --case /input/case.json --merge
+python -B /skills/weekly-skill/scripts/verify_delivery.py --pptx /app/output/deck.pptx --out /app/output --case /input/case.json --work /app/work
 ```
 
-编辑自动用 start，可加 --baseline 原稿路径。读 deck_audit.json、change_log.json、render_manifest.json。打开每张 previews/slide_*.png 与 PDF 对看截断、遮挡、替字、图注、页脚和比例。逐项回查论据是否支持结论。仅实际完成后填 review.science 与 review.visual 的检查记录，再跑审计。改稿先归档，递增 version，重跑 3–4。审计失败时手查 XML、页差和原文。最终复读 deck_report.md 和 result.json，确保 case_id、全部契约字段、status、evidence、uncertainties 与变更记录真实齐全。技术通过不代表科学正确。
+退出码 `1` 表示硬交付错误（`.pptx` 无法打开、页数超限、`result.json` 缺必填契约字段或 `case_id` 不符），须立即修复重跑；`warnings` 提示越界、拉伸、小字号、高密度、缺备注或未渲染，逐项回查精修。如需更深逐页 diff 核对，亦可选运行 `/skills/weekly-skill/scripts/audit_deck.py`。

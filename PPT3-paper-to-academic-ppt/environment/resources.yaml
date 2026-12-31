@@ -1,43 +1,30 @@
 name: paper-to-academic-slides
-version: "1.0.0"
+version: "2.0"
+language: zh-CN
+entrypoint: SKILL.md
+mount: /skills/weekly-skill
 runtime:
-  python: ">=3.9"
-  invocation: "python -B -X utf8"
-  entry: /app/submission/SKILL.md
-  mount: /skills/weekly-skill
-  input: /input
-  work: /app/work
-  output: /app/output
-  network_required: false
+  python: "3.9+"
+  commands:
+    - /skills/weekly-skill/scripts/extract_paper_and_template.py
+    - /skills/weekly-skill/scripts/compile_paper_deck.py
+    - /skills/weekly-skill/scripts/verify_delivery.py
+    - /skills/weekly-skill/scripts/audit_paper_deck.py
+  network: false
+  needs_credentials: false
+  writes:
+    extract: [/app/work]
+    verify_delivery: [/app/work]
+    compile: [/app/output]
   limits:
     model_requests: 64
     seconds: 900
     tokens_per_response: 16384
-installation:
-  source: "PyPI or a pre-provisioned local wheel directory. Prepare before the offline run."
-  command: 'python -m pip install "python-pptx>=1.0.0" "Pillow>=9" "PyMuPDF>=1.23" "pypdf>=4"'
-  external: "LibreOffice Impress on PATH. Optional Poppler pdftoppm. Install from the OS repository before running."
-  fonts: "Use supplied licensed fonts. Check theme fonts and glyph coverage on the target system."
 dependencies:
-  - name: python-pptx
-    purpose: "PPTX inventory, editing, notes and read-back"
-    if_missing: "Retain paper inventory. Report missing editable output."
-  - name: Pillow
-    purpose: "Image dimensions and format compatibility for Office"
-    if_missing: "Compilation unavailable. Preserve storyboard and report."
-  - name: PyMuPDF
-    purpose: "PDF pages, embedded images, clipping, PDF text and PNG previews"
-    if_missing: "Use pypdf for text and pdftoppm for previews. No automatic source image extraction."
-  - name: pypdf
-    purpose: "Secondary text parser only, no OCR"
-    if_missing: "Use PyMuPDF. Report any unreadable source."
-  - name: LibreOffice
-    purpose: "soffice or libreoffice, headless Impress PDF export"
-    if_missing: "No automatic PDF or PNG. Run geometry and evidence checks and mark partial."
-provided_by_case:
-  - "case.json, task.md, full source paper and supplements"
-  - "Actual PPTX template, starting presentation for edits if supplied"
-artifacts:
-  work: [paper_and_template.json, storyboard.json, plan_audit.json]
-  output: [deck.pptx, render_manifest.json, paper_deck_audit.json, evidence_trace_report.md, result.json]
-  conditional: [deck.pdf, "previews/slide_XX.png"]
+  required: ["python-pptx>=0.6.23", "Pillow>=10.0"]
+  optional: ["PyMuPDF>=1.24 or pypdf>=4", "LibreOffice (soffice) for PDF/PNG rendering"]
+resources:
+  - references/paper-to-ppt-guide.md
+  - examples/minimal_example/example.md
+  - SUBMISSION.md
+provenance: "脚本与规则自编，测试论文与模板均为脱敏合成材料；无外网、凭证或预制答案。"

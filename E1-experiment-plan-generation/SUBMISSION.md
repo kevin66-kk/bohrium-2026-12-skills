@@ -1,21 +1,17 @@
-# 实验方案生成与优化 · E1
+# 实验方案生成与优化 · challenge-cf1995b5
 
 ## 好任务
 
-实验评审中，一项新增对照会同时改变样本数、耗材、机时和最晚交付时间。只写「增加重复」无法判断这项修订能否落地。本作品把同一研究目标的三版设计放在相同的资源和证据条件下，让评审者看清每次修订解决了什么、失去了什么，以及何时必须停下。
+科研人员拿到研究目标和预算、机时、量程等现实约束后，需要产出可排期、可核价、可同行评审的实验方案，而不是只写“准备样品—设置对照—检测分析”的空泛流程。本 Skill 支撑基于真实科研材料与组织方前瞻资源/价格/预约契约的三版方案迭代（`v1 → v2 → v3`）与确定性算术核查，明确区分前瞻设计与真实审批/实测结果。
 
 ## 好作品
 
-从 [SKILL.md](SKILL.md) 进入，按四步运行。输入为案例契约、任务说明、科研原件和组织方的资源、价格、时间窗、参数域。Agent 负责解释科学问题，给出对照、操作定义、判据与逐项引用，用 [设计清单](references/plan-design-standards.md) 填可编辑草稿。两个 Python 脚本负责材料索引和独立重算。版本可继承，输出会展开供复查。
+入口为 [SKILL.md](SKILL.md)，采用“只读来源与契约盘点 → 确定性算术与直写契约 → 纯只读体检”三段式零摩擦流程（Python 3.9+ 标准库核心，可选 `PyMuPDF`/`pypdf`/`openpyxl`/`PyYAML` 自动降级，详见 [environment/resources.yaml](environment/resources.yaml)）。全程离线，无需联网或凭证。
 
-- `result.json` 保存契约字段、三版方案、选择依据、证据、待确认事项与状态。
-- `plan_audit.json` 列出每臂计数、分项费用、库存余量、参数检查、设备占用、关键路径和相邻版差值。
-- `experiment_plan.md` 供同行核读。可在末尾补充领域说明，再用 `--check` 复核。改变核心内容须从草稿重建。
-
-核心仅用 Python 标准库。依赖探测、安装与维护见 [资源说明](environment/resources.yaml)。扫描页、公式缓存缺失、证据不足和硬冲突要显式说明。离散档位与量程可以机械核验，科学适用性、阈值依据、未映射条件和文献图表仍须人工复核。排程按给定优先级试排。结果仅限规划，无真实报价、预约、批准或未来实测效应的承诺。
+1. **只读全量盘点**（`/skills/weekly-skill/scripts/inspect_plan_inputs.py --input /input --out /app/work`）：无截断抽取 PDF、MD、TXT、JSON、CSV、TSV、YAML、XLSX（含无第三方包 XML 兜底），登记全部 SHA-256、提取 `case_id`、`output_contract` 字段清单与资源/价格/预约/有限参数域定位线索，绝不触碰 `/app/output/`。
+2. **三版方案迭代与直写契约**：参照 [plan-design-standards.md](references/plan-design-standards.md) 用 `Decimal` 精算（或可选调用 `/skills/weekly-skill/scripts/validate_plan.py` 辅助核算）验证费用、并行关键路径、预约窗、样本守恒与有限参数域，覆盖六类核心要素与四类确认项，直接按本案真实 `output_contract` 写出 `/app/output/result.json` 与 `/app/output/experiment_plan.md`。
+3. **纯只读非破坏性体检**（`/skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work`）：只读核查 JSON 合法性、`case_id` 与必填 `output_contract` 字段，给出原文短引全文命中、版本演进完整性及前瞻边界防越界诊断建议（写入 `/app/work/delivery_check.json`），绝不改写或降级交付物。完整示意见 [minimal_example/example.md](examples/minimal_example/example.md)。
 
 ## 好效果
 
-[可复跑的合成微案例](examples/minimal_example/example.md) 中，基线需 84 元和 3.75 小时，超出 66 元与 3.25 小时的限额。第二版降到 44 元，但失去末端漂移复核。第三版并行备样和制表，恢复首尾校验，需 64 元和 2.5 小时，机时余量为零。若要复测，必须先申请新时段并重算。
-
-这是同一合成输入的版本内比较。未取得官方固定案例或基础 Agent 对照结果。正式质量与效率增益应按平台同输入、同预算重复运行的任务完成度、硬约束违规、有效引文、返工次数及原生时耗评估。
+离线回归覆盖真实合成 PDF、扫描页、稀疏工作簿与结构化资源契约，验证了 `inspect_plan_inputs.py`、`validate_plan.py` 与 `verify_delivery.py` 在任意非 Skill 目录以绝对路径调用全部通过；直写定制 `output_contract` 交付物零字节改动，缺契约键/错 `case_id`/非法 JSON 返回非零退出码，前瞻越界声明与假引文触发明确诊断预警。正式固定案例的平台增益仍待实测验证。

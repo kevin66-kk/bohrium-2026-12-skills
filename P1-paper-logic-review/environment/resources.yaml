@@ -1,6 +1,6 @@
 name: audit-paper-logic
-version: "1.0.0"
-entrypoint: /app/submission/SKILL.md
+version: "2.0.0"
+entrypoint: /skills/weekly-skill/SKILL.md
 mount: /skills/weekly-skill
 runtime:
   python: ">=3.9"
@@ -12,32 +12,33 @@ runtime:
       import_names: [pymupdf, fitz]
       version: ">=1.24"
       source: https://pypi.org/project/PyMuPDF/
-      use: "按页提取 PDF 文本并识别部分大图稀疏页"
+      use: "按页读取文字层，辅助判断双栏次序和大图稀疏页"
     - distribution: pypdf
       version: ">=3.9"
       source: https://pypi.org/project/pypdf/
       use: "首选读取器不可用或页文本缺失时回退"
   provision_before_run: 'python -m pip install "PyMuPDF>=1.24" "pypdf>=3.9"'
   pdf_without_readers: needs_review
-  shell_examples: [sh, sed, cat]
 inputs:
   case: /input/case.json
   instructions: task.md
-  manuscripts: "/input/**/*.pdf, /input/**/*.txt, /input/**/*.md"
+  manuscripts: "/input/**/*.pdf, /input/**/*.txt, /input/**/*.text, /input/**/*.md, /input/**/*.markdown"
   text_encodings: [UTF-8, UTF-8-BOM, UTF-16-BOM, UTF-32-BOM]
-  source: "由运行方提供实际材料与案例要求，未随包分发"
+  source: "实际案例和科研材料由运行方提供"
 scripts:
-  index: scripts/parse_paper.py
-  audit: scripts/audit_logic_review.py
+  index: /skills/weekly-skill/scripts/parse_paper.py
+  verify: /skills/weekly-skill/scripts/verify_delivery.py
 resources:
-  - references/argument-audit-guide.md
-  - examples/minimal_example/example.md
+  - /skills/weekly-skill/references/argument-audit-guide.md
+  - /skills/weekly-skill/examples/minimal_example/example.md
 working_files:
   directory: /app/work
-  files: [paper_map.json, sentences.txt, links.tsv]
+  files: [paper_map.json, sentences.txt, links.tsv, delivery_check.json]
 deliverables:
   directory: /app/output
-  files: [result.json, logic_review.json, logic_review_report.md, audit.json]
+  files: [result.json, logic_review_report.md]
+  report_name: "个案指定其他名称时按个案交付"
+  author: "审读者按原始 output_contract 直接撰写"
 harness:
   requests: 64
   seconds: 900

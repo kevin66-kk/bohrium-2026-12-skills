@@ -1,4 +1,4 @@
-version: "1.0"
+version: "2.0"
 entrypoint: /app/submission/SKILL.md
 mount: /skills/weekly-skill
 paths:
@@ -20,10 +20,10 @@ runtime:
   source: "Python standard library and optional packages from PyPI. Detect locally, no network needed."
   optional_install_outside_harness: "python -m pip install 'numpy>=1.23' 'openpyxl>=3.0' 'PyMuPDF>=1.22' 'pypdf>=3'"
   preinstalled: "Probe locally. No package availability assumed."
-  permissions: "Read inputs only. Write working copies and final artifacts to the indicated directories."
+  permissions: "Read inputs only. Scripts write diagnostics strictly to /app/work; final deliverables go to /app/output."
   external_services: []
   bundled_data: []
 scripts:
-  - scripts/scan_experiment.py
-  - scripts/diagnose_results.py
-  - scripts/audit_interpretation.py
+  - /skills/weekly-skill/scripts/scan_experiment.py
+  - /skills/weekly-skill/scripts/diagnose_results.py
+  - /skills/weekly-skill/scripts/verify_delivery.py

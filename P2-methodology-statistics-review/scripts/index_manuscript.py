@@ -3,8 +3,10 @@
 import argparse
 import hashlib
 import json
+import math
 import re
 import sys
+import tempfile
 from bisect import bisect_right
 from decimal import Decimal
 from pathlib import Path
@@ -26,55 +28,88 @@ def no_duplicates(pairs):
 def load_json(path):
     def invalid(value):
         raise ValueError(f"非标准 JSON 数字 {value}")
+
+    def finite(value):
+        number = float(value)
+        return number if math.isfinite(number) else invalid(value)
+
     return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=no_duplicates,
-                      parse_constant=invalid)
+                      parse_constant=invalid, parse_float=finite)
 
 
 def save(path, obj):
     data = obj if isinstance(obj, str) else json.dumps(
         obj, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-    tmp = path.with_name("." + path.name + ".tmp")
-    tmp.write_bytes(data.encode("utf-8"))
-    tmp.replace(path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(data.encode("utf-8"))
+            f.close()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
-def contract_fields(contract):
-    """Read field maps, name lists, descriptors and common object schema wrappers."""
-    fields = {}
+def contract_specs(contract):
+    """Separate the top-level field inventory from the required subset."""
+    specs, required = {}, set()
 
-    def collect(spec):
-        if isinstance(spec, str):
-            for key in re.split(r"[,，\s]+", spec.strip()):
-                if re.fullmatch(r"[\w.-]+", key):
-                    fields.setdefault(key, {})
-        elif isinstance(spec, list):
-            for item in spec:
+    def add(name, raw, default):
+        if not isinstance(name, str) or not name.strip():
+            return
+        detail = raw if isinstance(raw, dict) else {"type": raw} if isinstance(raw, str) else {}
+        specs.setdefault(name, {}).update(detail)
+        if detail.get("required") is True or (default and raw is not False
+                and detail.get("required") is not False and detail.get("optional") is not True):
+            required.add(name)
+
+    def fields(value, default):
+        if isinstance(value, str):
+            # Do not turn a sentence describing the output into mandatory keys.
+            names = re.split(r"[,，]\s*", value.strip())
+            if all(re.fullmatch(r"[\w.-]+", name) for name in names):
+                for name in names:
+                    add(name, {}, default)
+        elif isinstance(value, list):
+            for item in value:
                 if isinstance(item, str):
-                    fields.setdefault(item, {})
-                    continue
-                if isinstance(item, dict):
-                    name = (item.get("name") or item.get("field") or item.get("field_name")
-                            or item.get("key"))
+                    add(item, {}, default)
+                elif isinstance(item, dict):
+                    name = item.get("name") or item.get("field") or item.get("field_name") or item.get("key")
                     if isinstance(name, str):
-                        fields[name] = item
-                        continue
-                collect(item)
-        elif isinstance(spec, dict):
-            wrappers = ("required", "required_fields", "fields", "properties", "required_keys",
-                        "output_fields", "required_output_fields")
-            found = False
-            for key in wrappers:
-                if isinstance(spec.get(key), (dict, list)):
-                    collect(spec[key])
-                    found = True
-            if not found:
-                for key in ("schema", "json_schema", "result.json", "result_schema"):
-                    if isinstance(spec.get(key), dict):
-                        collect(spec[key])
-                        return
-                fields.update(spec)
+                        add(name, item, default)
+                    else:
+                        fields(item, default)
+        elif isinstance(value, dict):
+            for name, detail in value.items():
+                add(name, detail, default)
+
+    def collect(value):
+        if not isinstance(value, dict):
+            fields(value, True)
+            return
+        req = ("required", "required_fields", "required_keys", "required_output_fields")
+        wrappers = ("schema", "json_schema", "result.json", "result_schema")
+        groups = ("fields", "output_fields", "properties", "optional_fields", "field_types", "types")
+        present = {k for k in req + groups + wrappers if isinstance(value.get(k), (dict, list))}
+        present.update(k for k in req if isinstance(value.get(k), str) and value[k] != "boolean")
+        if not present:
+            if value.get("type") != "object" and "$schema" not in value:
+                fields(value, True)
+            return
+        for key in wrappers:
+            if key in present:
+                collect(value[key])
+        for key in req:
+            if key in present:
+                fields(value[key], True)
+        for key in groups:
+            if key in present:
+                default = key in ("fields", "output_fields") and not present.intersection(req)
+                fields(value[key], default)
+
     collect(contract)
-    return fields
+    return specs, [name for name in specs if name in required]
 
 
 HEADER = re.compile(
@@ -374,30 +409,38 @@ def collect_signals(documents):
     return dict(checks=checks, signals=signals)
 
 
-def build_index(root, out):
+def build_index(root):
     case_path = root / "case.json"
     case = load_json(case_path)
     if not isinstance(case, dict) or case.get("case_id") in (None, ""):
         raise ValueError("case.json 缺 case_id")
     contract = case.get("output_contract", {})
-    warnings, docs = [], []
+    specs, required = contract_specs(contract)
+    warnings, docs, hashes = [], [], {}
     for path in sorted(root.rglob("*")):
-        if out in path.parents or not path.is_file():
+        if not path.is_file():
             continue
         name = path.relative_to(root).as_posix()
-        if name in {"case.json", "task.md", "environment/resources.yaml"}:
-            continue
         if root not in path.resolve().parents:
             warnings.append(dict(source=name, code="external", detail="链接超出输入目录"))
             continue
-        docs.append(index_file(path, name, warnings))
+        if name in {"case.json", "task.md", "environment/resources.yaml"}:
+            try:
+                hashes[name] = digest(path.read_bytes())
+            except OSError as exc:
+                warnings.append(dict(source=name, code="unreadable", detail=str(exc)))
+            continue
+        doc = index_file(path, name, warnings)
+        hashes[name] = doc.get("sha256")
+        doc["text_file"] = f"texts/{len(docs)+1:04d}.txt"
+        docs.append(doc)
     if not docs:
         warnings.append(dict(source="", code="no_documents", detail="未发现独立稿件，请检查输入清单"))
-    task = root / "task.md"
-    return dict(case_id=case["case_id"], contract_fields=list(contract_fields(contract)),
+    return dict(case_id=case["case_id"], contract_fields=list(specs), required_fields=required,
+                contract_types={k: spec.get("type") for k, spec in specs.items()},
                 status="partial" if warnings else "ok", warnings=warnings,
-                task_sha256=digest(task.read_bytes()) if task.is_file() else None,
-                case_sha256=digest(case_path.read_bytes()), output_contract=contract,
+                input_sha256=hashes, task_sha256=hashes.get("task.md"),
+                case_sha256=hashes.get("case.json"), output_contract=contract,
                 documents=docs)
 
 
@@ -407,19 +450,25 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     root, out = args.input.resolve(), args.out.resolve()
-    if not root.is_dir() or root == out or out in root.parents:
-        ap.error("输入须为独立目录")
+    delivery = Path("/app/output").resolve()
+    if not root.is_dir() or root == out or out in root.parents or root in out.parents:
+        ap.error("输入和工作目录须相互独立")
+    if out == delivery or delivery in out.parents or (out / "texts").resolve().parent != out:
+        ap.error("请使用独立的工作目录，勿写入交付目录")
     out.mkdir(parents=True, exist_ok=True)
-    index = build_index(root, out)
-    summary = {k: index[k] for k in ("case_id", "contract_fields", "status", "warnings")}
+    index = build_index(root)
+    summary = {k: index[k] for k in ("case_id", "contract_fields", "status")}
+    summary.update(warnings=index["warnings"][:6], warning_count=len(index["warnings"]))
     docs = index["documents"]
     save(out / "manuscript_index.json", index)
-    with (out / "manuscript.txt").open("w", encoding="utf-8", newline="\n") as f:
-        for doc in docs:
-            for page in doc["pages"]:
-                f.write(f"\n=== {doc['source']} | p{page['page']} ===\n")
-                for i, line in enumerate(page["text"].split("\n"), 1):
-                    f.write(f"{i}\t{line}\n")
+    (out / "texts").mkdir(exist_ok=True)
+    full_text = []
+    for doc in docs:
+        pages = "".join(f"\n=== {doc['source']} | p{p['page']} ===\n{p['text']}\n"
+                        for p in doc["pages"])
+        save(out / doc["text_file"], pages)
+        full_text.append(pages)
+    save(out / "manuscript.txt", "".join(full_text))
     stats = collect_signals(docs)
     save(out / "stats_signals.json", stats)
     summary.update(pages={d["source"]: d["page_count"] for d in docs},

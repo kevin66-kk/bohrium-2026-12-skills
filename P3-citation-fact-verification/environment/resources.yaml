@@ -1,35 +1,36 @@
 name: audit-scientific-citations
-version: "1.0"
+version: "2.0"
 language: zh-CN
 entrypoint: SKILL.md
 mount: /skills/weekly-skill
 runtime:
   python: "3.9+"
   core: Python standard library
+  commands:
+    - /skills/weekly-skill/scripts/index_citations.py
+    - /skills/weekly-skill/scripts/verify_delivery.py
   network: false
-  credentials: false
+  needs_credentials: false
+  writes:
+    index_citations: [/app/work]
+    verify_delivery: [/app/work]
+    agent_deliverables: [/app/output]
   inputs: [/input/case.json, task.md, /input/]
-  writes: [/app/work, /app/output]
-  limits: {model_requests: 64, seconds: 900, tokens_per_response: 16384}
-  scripts:
-    - scripts/index_citations.py
-    - scripts/verify_citation_audit.py
-formats: [pdf, md, markdown, txt, text, json, jsonl, csv, tsv, html, htm, xhtml, bib, bibtex]
+  limits:
+    model_requests: 64
+    seconds: 900
+    tokens_per_response: 16384
 pdf:
-  policy: "仅 PDF 需以下任一解析器。依次探测，空页回退，均不可用时保留警告和可读材料。官方离线环境使用已有依赖。"
-  readers:
-    - name: PyMuPDF
-      imports: [pymupdf, fitz]
-      source: https://pypi.org/project/PyMuPDF/
+  requirement: "读 PDF 至少需要 PyMuPDF 或 pypdf 之一；缺失时保留报错并继续索引其余文本文件。"
+  candidates:
+    - package: PyMuPDF
+      import_order: [pymupdf, fitz]
       local_setup: "python -m pip install 'PyMuPDF>=1.24'"
-    - name: pypdf
-      imports: [pypdf]
-      source: https://pypi.org/project/pypdf/
+    - package: pypdf
       local_setup: "python -m pip install 'pypdf>=4'"
   ocr: false
-  limitations: "加密、扫描、图内字、跨栏和复杂表格需核对原页。"
 resources:
   - references/citation-audit-rubric.md
   - examples/minimal_example/example.md
   - SUBMISSION.md
-provenance: "规则和脚本随包提供，微论文由合成文本构成。运行数据来自本案，无远端资源依赖。"
+provenance: "脚本与规则自编，示例为脱敏合成材料；无外网依赖、凭证或预制答案。"

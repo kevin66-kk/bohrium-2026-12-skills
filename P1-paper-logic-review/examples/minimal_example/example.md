@@ -1,86 +1,131 @@
-# 合成微论文复跑
+# 合成示例 · 传感器漂移方向
 
-下例为自行编写的脱敏示意。所有设备、数值和判断均为合成，不能套用到正式案例。从 Skill 根目录执行，使用空的示例工作目录。将前两个代码块分别保存为 demo/input/paper.txt 和 demo/input/case.json，均为 UTF-8。
+以下稿件、数值和输出均为虚构示例。在独立的空白练习环境中按所示路径保存 UTF-8 文件，Skill 挂载于 `/skills/weekly-skill`。正式运行时只使用当次材料。
+
+## 输入
+
+`/input/case.json`
+
+```json
+{
+  "case_id": "synthetic-drift",
+  "output_contract": {
+    "required": ["case_id", "status", "findings", "scope_note", "sources", "uncertainties", "changes"],
+    "properties": {
+      "case_id": {"type": "string"},
+      "status": {"type": "string", "enum": ["complete", "partial", "needs_review"]},
+      "findings": {"type": "array"},
+      "scope_note": {"type": "object"},
+      "sources": {"type": "array"},
+      "uncertainties": {"type": "array"},
+      "changes": {"type": "array"}
+    }
+  }
+}
+```
+
+`/input/task.md`
+
+```text
+用中文核查 paper.txt 的变化方向与比较范围。给原句、定位、依据、严重度和处置。
+scope_note 分别概述摘要与正文、引言承诺与交付、方法与结果、图表与文字、因果与外推、引用支持与学术规范。
+方向真值无法判定时将整案标记为 needs_review。
+```
+
+`/input/paper.txt`
 
 ```text
 Abstract
 At week 6, mean drift in 80 sensors rose by 12% from day 1.
 Introduction
 We asked how mean drift changed between day 1 and week 6.
+We hypothesized an increase.
 Methods
 We measured the same 80 sensors on day 1 and at week 6.
 Results
 At week 6, mean drift in these 80 sensors fell by 12% from day 1.
+Table 1. Mean drift change from day 1 to week 6: -12% (n = 80).
 Discussion
 Our comparison concerns only these 80 sensors at the two visits.
 ```
 
-```json
-{"case_id":"synthetic-drift","review_facets":["方向与范围"],"output_contract":["case_id","status","findings","evidence","uncertainties","scope_note"]}
-```
+## 建库并通读
 
 ```sh
-python -B scripts/parse_paper.py --input demo/input --out demo/work
-python -B scripts/audit_logic_review.py --map demo/work/paper_map.json --review demo/output/logic_review.json --out demo/output --case demo/input/case.json --init
-cat demo/work/sentences.txt
+python -B /skills/weekly-skill/scripts/parse_paper.py --input /input --out /app/work
 ```
 
-## 合成示意输出 · 主张与证据矩阵
+核对 `/app/work/sentences.txt` 与 `/app/work/paper_map.json`。引言预期上升，摘要声称实测上升，两者承担的证据责任不同。核对结果和表 1 后，直接写以下两份文件。
 
-|行|主张|第一端|对照与解释|处置|
-|---|---|---|---|---|
-|F1|摘要称第六周均值上升|p.1 Abstract ¶1 S001 “rose by 12%”|p.1 Results ¶4 S004 “fell by 12%”，同一基准和批次，方向相反|high，回查记录后统一方向|
-|F2|分析限于同批设备的两个时点|p.1 Discussion ¶5 S005 “only these 80 sensors”|p.1 Introduction ¶2 S002、Methods ¶3 S003、Results ¶4 S004，问题、测量与报告范围一致|none，保留范围|
+## 示意输出
 
-## 合成示意输出 · 审查单
-
-将草稿 demo/output/logic_review.json 写成下列内容。短句号写法会在合并时展开，定位与引文无需手抄。
+`/app/output/result.json`
 
 ```json
 {
-  "case_id":"synthetic-drift",
-  "status":"complete",
-  "reviewed_ranges":[["S001","S005"]],
-  "uncertainties":["内部方向冲突成立。缺原始记录，不能决定上升或下降哪一项正确。"],
-  "changes":["对齐两时点、设备数与比较方向，分别记录冲突及范围一致项。"],
-  "checks":{
-    "事实核验":["F1"],
-    "引用支持":{"status":"not_applicable","reason":"这篇微论文未引用外部文献。"},
-    "方法设计":["F2"],
-    "统计报告":["F1","F2"],
-    "论证链":["F1","F2"],
-    "学术规范":["F2"],
-    "方向与范围":["F1","F2"]
-  },
-  "findings":[
+  "case_id": "synthetic-drift",
+  "status": "needs_review",
+  "findings": [
     {
-      "id":"F1","type":"cross_section_mismatch","role":"author_claim",
-      "claim":"摘要称这80个传感器第六周的均值比第一天上升12%。",
-      "attribution_checked":true,"attribution":"两节均直接报告作者实测方向，无转述或假设。",
-      "evidence":["S001","S004","S003"],
-      "reasoning":"同批、同基准、同一指标与时间窗，摘要上升而结果下降。方向决定主结论，须核对记录，文字本身无法裁定。两次测量的操作安排未受影响。",
-      "affects_main_claim":true,"fixable_by_rewriting":false,"affects_reproducibility":false,
-      "severity":"high",
-      "revision":"核对第1天与第6周均值记录。若 S004 正确，将 S001 中 rose by 12% 改为 fell by 12%。若 S001 正确，反向更正 S004。"
+      "type": "cross_section_mismatch",
+      "claim": "摘要与结果报告相反的实测方向。",
+      "evidence": [
+        {"page": 1, "section": "Abstract", "quote": "At week 6, mean drift in 80 sensors rose by 12% from day 1."},
+        {"page": 1, "section": "Results", "quote": "At week 6, mean drift in these 80 sensors fell by 12% from day 1."},
+        {"page": 1, "section": "Table 1", "quote": "Mean drift change from day 1 to week 6: -12% (n = 80)."}
+      ],
+      "reasoning": "两处均是作者实测断言，组别和参照时点相同，不能用组别不同或基准倒置解释。表 1 与结果同向，二者可能沿用同一记录，无法独立裁定真值。",
+      "severity": "high",
+      "revision": "方向决定主结论。核对两次均值和计算记录。若确认下降，把摘要的 rose by 12% 改成 fell by 12%。若确认上升，同步更正结果句和表 1 的符号。"
     },
     {
-      "id":"F2","type":"verified_consistent","role":"author_claim",
-      "claim":"比较限于同批80个传感器的两个测量时点。",
-      "attribution_checked":true,"attribution":"作者界定本研究的实测范围。",
-      "evidence":["S005","S002","S003","S004"],
-      "reasoning":"引言所问的时点在方法和结果均出现，设备数及基准一致，讨论未扩大适用对象。这里仅确认比较范围，不裁定方向。",
-      "affects_main_claim":false,"fixable_by_rewriting":false,"affects_reproducibility":false,
-      "severity":"none",
-      "revision":"保留 S005 的同批80个传感器及两个时点限定。"
+      "type": "verified_consistent",
+      "claim": "同批设备、两个时点的限定贯穿研究。",
+      "evidence": [
+        {"page": 1, "section": "Introduction", "quote": "We asked how mean drift changed between day 1 and week 6."},
+        {"page": 1, "section": "Introduction", "quote": "We hypothesized an increase."},
+        {"page": 1, "section": "Methods", "quote": "We measured the same 80 sensors on day 1 and at week 6."},
+        {"page": 1, "section": "Discussion", "quote": "Our comparison concerns only these 80 sensors at the two visits."}
+      ],
+      "reasoning": "方法与结果均覆盖引言所问的时点，讨论保留样本边界。上升仅是引言假设，即使实测下降也能回答原问题。",
+      "severity": "none",
+      "revision": "保留讨论首句对设备和时点的限定。"
     }
   ],
-  "contract":{"scope_note":"核对文内方向和范围，未复算原始记录。"}
+  "scope_note": {
+    "摘要与正文": "实测方向冲突。",
+    "引言承诺与交付": "结果报告了两时点变化。",
+    "方法与结果": "同一批 80 个传感器，测量时点相符。",
+    "图表与文字": "表 1 与结果均报告下降 12%。",
+    "因果与外推": "仅报告样本内变化，未推断成因或其他设备。",
+    "引用支持与学术规范": "无外部引文，假设与观测归属清晰。"
+  },
+  "sources": ["paper.txt 第 1 页全文，含表 1"],
+  "uncertainties": ["未附两次测量记录，方向冲突可确认，实际方向待核。"],
+  "changes": ["已交叉核对摘要、结果和表 1，并单独评估范围。未修改稿件。"]
 }
 ```
 
-```sh
-python -B scripts/audit_logic_review.py --map demo/work/paper_map.json --review demo/output/logic_review.json --out demo/output --case demo/input/case.json --merge
-python -B scripts/audit_logic_review.py --map demo/work/paper_map.json --review demo/output/logic_review.json --out demo/output --case demo/input/case.json
+`/app/output/logic_review_report.md`
+
+```markdown
+# 传感器漂移审查 · 合成示意
+
+核查 paper.txt 第 1 页全文及表 1。实测变化方向冲突，需调阅两次均值记录。
+
+## 高优先级 · 方向
+
+摘要写“rose by 12%”，结果写“fell by 12%”。同一批 80 个传感器，均以第 1 天为基准比较第 6 周。表 1 写“-12% (n = 80)”，与结果一致，但可能来自同一次计算。核对均值和符号。若确认下降，摘要将 rose 改为 fell。若确认上升，更正结果句和表 1。
+
+## 通过 · 比较范围
+
+引言问“between day 1 and week 6”，方法测量“the same 80 sensors”，结果覆盖两时点。引言“We hypothesized an increase.”是预期，未构成另一处冲突。保留讨论“only these 80 sensors at the two visits”的边界。未作因果外推，未引用外部研究。
 ```
 
-合成示意输出中，result.json 有两行、七处证据引用和 scope_note，报告按严重度列出全文定位与修订。audit.json 的 status 为 PASS，表示审查单通过校验。论文的方向冲突仍需作者处理。只修改报告再执行最后一条命令，应得到非零退出码。
+## 只读体检
+
+```sh
+python -B /skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work
+```
+
+预期退出码为 0，原文短引均可定位。查看 `/app/work/delivery_check.json`。体检通过与科学判断待核可以同时成立。可在练习副本中把一处引文的 12% 改为 37% 再验，应有引文告警，文件内容仍由审读者决定。

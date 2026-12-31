@@ -1,79 +1,137 @@
-# 最小复跑示例
+# 最小调用示例（脱敏合成微稿与示意输出）
 
-以下是脱敏合成的完整微稿、任务与示意输出，所有数字均为虚构。只演示接口和判断边界。另开空目录作为工作区，从 Skill 根目录执行下列命令。可直接复制所有 sh 代码块顺序运行，正式审查须换成实际输入并独立判断。
+> 以下材料、输入契约与审查输出均为脱敏合成示例，仅用于说明三步接口和完整调用方式，不冒充正式测试案例结果。
 
-## 合成输入与索引
+## 1. 准备合成输入
 
 ```sh
-D=/app/work/p2-demo
-mkdir -p "$D/input" "$D/output"
+D=/tmp/p2-demo
+mkdir -p "$D/input" "$D/work" "$D/output"
+
 cat > "$D/input/case.json" <<'EOF'
-{"case_id":"demo-census","review_facets":["研究目的","温度阈值","计数单位","普查范围","表文核对"],"output_contract":{"fields":["case_id","summary","audit_items","evidence","status","uncertainties"]}}
-EOF
-cat > "$D/input/task.md" <<'EOF'
-仅审查所列五项。summary 写限定结论，audit_items 逐项给出证据、分级、依据和修改要求。
-EOF
-cat > "$D/input/note.md" <<'EOF'
-# 六月库房温度记录器复核
-## 目的
-仅描述六月末本库在用记录器中超差设备所占比例，不比较品牌或推断其他库房。
-## 方法
-按六月末台账普查全部20台，每台仅测一次，无剔除和缺测。
-在同一恒温槽稳定后，示值与标准温度之差的绝对值大于0.5 °C记为超差。
-以设备为单位，用超差台数除以实测台数，报告计数和百分比。
-## 结果
-共20台，超差8台，未超差12台。
-表1　超差设备占比 8/20 (30%)
-## 结论
-本库部分设备需重新校准，结果仅适用于本次台账。
-EOF
-python -B scripts/index_manuscript.py --input "$D/input" --out "$D/work"
-python -B scripts/verify_review.py --case "$D/input/case.json" --out "$D/output" --init
-```
-
-## 合成示意输出 · 审查单与复跑命令
-
-从 `manuscript.txt` 定位行号，回读表头和正文。下列审查单是本微稿的合成判断。`support` 将正文与表格分开定位，`$findings` 由合并命令展开为记录数组。
-
-```sh
-cat > "$D/output/review.json" <<'EOF'
 {
-  "case_id":"demo-census","status":"complete","unchecked":{},
-  "uncertainties":["内部矛盾可以确认，未经台账核查不能指定哪一项是真值。"],
-  "changes":["对读方法与表1，复算比例并限定判断范围。"],
-  "result_fields":{"summary":"本库普查设计与描述目标一致。表1有一处比例矛盾，须回查台账。","audit_items":"$findings"},
-  "numeric_review":{"N1":"见 R5。分母为实测设备，原文未用权重。"},
-  "findings":[
-    {"facet":"design","check":"研究目的","finding_type":"verified_sound","severity":"none","verification_status":"pass",
-     "location":{"source":"note.md","page":1,"line":3},"verbatim_quote":"仅描述六月末本库在用记录器中超差设备所占比例，不比较品牌或推断其他库房。",
-     "evidence_and_rationale":"目标限定于本库时点比例，无组间对比，不要求随机分组。","actionable_revision":"保留该推断范围，无需修改。"},
-    {"facet":"variables","check":"温度阈值","finding_type":"verified_sound","severity":"none","verification_status":"pass",
-     "location":{"source":"note.md","page":1,"line":6},"verbatim_quote":"示值与标准温度之差的绝对值大于0.5 °C记为超差。",
-     "evidence_and_rationale":"差值定义、单位和边界明确，恰为0.5 °C不计入。","actionable_revision":"保留定义，无需修改。"},
-    {"facet":"statistics","check":"计数单位","finding_type":"verified_sound","severity":"none","verification_status":"pass",
-     "location":{"source":"note.md","page":1,"line":7},"verbatim_quote":"以设备为单位，用超差台数除以实测台数，报告计数和百分比。",
-     "evidence_and_rationale":"二分类设备状态用设备比例描述，符合普查目标，不要求假设检验。","actionable_revision":"保留统计口径。"},
-    {"facet":"sample_size","check":"普查范围","finding_type":"verified_sound","severity":"none","verification_status":"pass",
-     "location":{"source":"note.md","page":1,"line":5},"verbatim_quote":"按六月末台账普查全部20台，每台仅测一次，无剔除和缺测。",
-     "evidence_and_rationale":"总体由台账界定，全部纳入，不涉及检验效能设计。","actionable_revision":"保留普查和缺测说明。"},
-    {"facet":"reporting","check":"表文核对","finding_type":"factual_or_numerical_error","severity":"major","verification_status":"confirmed",
-     "location":{"source":"note.md","page":1,"line":10,"table":"表1"},"verbatim_quote":"表1　超差设备占比 8/20 (30%)",
-     "support":[{"location":{"source":"note.md","page":1,"line":9},"verbatim_quote":"共20台，超差8台，未超差12台。"}],
-     "evidence_and_rationale":"8+12=20。按文中计数，8/20=40%，与表1相差10个百分点，无法用舍入解释，影响唯一目标比例。",
-     "actionable_revision":"按原台账逐台核对状态，统一正文、表1的计数和比例。若8台和20台均正确，表1改为40%，复算至一致。"}
-  ]
+  "case_id": "demo-census",
+  "output_contract": {
+    "type": "object",
+    "required": ["case_id", "status", "summary", "audit_items", "evidence", "uncertainties"],
+    "properties": {
+      "case_id": {"type": "string"},
+      "status": {"type": "string", "enum": ["complete", "partial", "failed"]},
+      "summary": {"type": "string"},
+      "audit_items": {"type": "array"},
+      "evidence": {"type": "array"},
+      "uncertainties": {"type": "array"}
+    }
+  }
 }
 EOF
-python -B scripts/verify_review.py --index "$D/work/manuscript_index.json" --review "$D/output/review.json" --out "$D/output" --case "$D/input/case.json" --merge
-python -B scripts/verify_review.py --index "$D/work/manuscript_index.json" --review "$D/output/review.json" --out "$D/output" --case "$D/input/case.json"
+
+cat > "$D/input/paper.txt" <<'EOF'
+Methods
+Participants (n = 50) were randomly assigned 1:1 to intervention (n = 25) or active control (n = 25) with blinded outcome assessment.
+The primary binary endpoint was clinical recovery at day 28 measured once per participant.
+Logistic regression adjusted for baseline severity was prespecified before unblinding.
+Sample size (25 per arm) targeted 80% power at two-sided alpha = 0.05 for a 35% absolute difference.
+
+Results
+Table 1. Primary and Safety Outcomes
+Adverse events occurred in 8/25 (36.0%) intervention participants versus 5/25 (20.0%) controls (p = 0.21).
+EOF
 ```
 
-## 合成示意输出 · 审计摘要
+## 2. 第 1 步：只读全文与数值线索索引
 
-两次校验均应返回 0。`review_audit.json` 中的关键字段摘录如下。`ok` 表示交付核验通过，稿件仍有一项已确认的报告矛盾。
-
-```json
-{"ok":true,"errors":[],"unannotated_checks":[]}
+```sh
+python -B /skills/weekly-skill/scripts/index_manuscript.py --input "$D/input" --out "$D/work"
 ```
 
-打开 `output/review_report.md` 可按 R1 至 R5 答复。`output/result.json` 含五条 audit_items 与六处 evidence，R5 的两处证据指向同页不同原句。将 R5 的物理页改为 2 后重跑合并应非零退出。恢复第 1 页并重跑两条命令可复原。
+## 3. 第 2 步：独立复算并直接写出交付物（合成示意输出）
+
+```sh
+cat > "$D/output/result.json" <<'EOF'
+{
+  "case_id": "demo-census",
+  "status": "complete",
+  "summary": "合成示意输出：四项方法与设计要素核验合规，Table 1 干预组不良事件比例 36.0% 与同句计数 8/25（32.0%）存在同口径冲突。",
+  "audit_items": [
+    {
+      "id": "R1",
+      "facet": "design",
+      "finding_type": "verified_sound",
+      "severity": "none",
+      "verification_status": "pass",
+      "location": {"source": "paper.txt", "page": 1, "section": "Methods"},
+      "verbatim_quote": "Participants (n = 50) were randomly assigned 1:1 to intervention (n = 25) or active control (n = 25) with blinded outcome assessment.",
+      "evidence_and_rationale": "清晰交代 1:1 随机分组、活性对照与结局盲法评定，本项合规。",
+      "actionable_revision": "保留现有描述，无需修改。"
+    },
+    {
+      "id": "R2",
+      "facet": "variables",
+      "finding_type": "verified_sound",
+      "severity": "none",
+      "verification_status": "pass",
+      "location": {"source": "paper.txt", "page": 1, "section": "Methods"},
+      "verbatim_quote": "The primary binary endpoint was clinical recovery at day 28 measured once per participant.",
+      "evidence_and_rationale": "主终点类型、评估时点与个体级独立观测单位清晰。",
+      "actionable_revision": "保留现有描述，无需修改。"
+    },
+    {
+      "id": "R3",
+      "facet": "statistics",
+      "finding_type": "verified_sound",
+      "severity": "none",
+      "verification_status": "pass",
+      "location": {"source": "paper.txt", "page": 1, "section": "Methods"},
+      "verbatim_quote": "Logistic regression adjusted for baseline severity was prespecified before unblinding.",
+      "evidence_and_rationale": "二分类结局采用揭盲前预设的基线校正逻辑回归，方法与数据结构匹配。",
+      "actionable_revision": "保留现有描述，无需修改。"
+    },
+    {
+      "id": "R4",
+      "facet": "sample_size",
+      "finding_type": "verified_sound",
+      "severity": "none",
+      "verification_status": "pass",
+      "location": {"source": "paper.txt", "page": 1, "section": "Methods"},
+      "verbatim_quote": "Sample size (25 per arm) targeted 80% power at two-sided alpha = 0.05 for a 35% absolute difference.",
+      "evidence_and_rationale": "给出了每组人数、把握度、双侧显著性水平与目标效应量依据。",
+      "actionable_revision": "保留现有描述，无需修改。"
+    },
+    {
+      "id": "R5",
+      "facet": "reporting",
+      "finding_type": "factual_or_numerical_error",
+      "severity": "major",
+      "verification_status": "confirmed",
+      "location": {"source": "paper.txt", "page": 1, "section": "Results", "table": "Table 1"},
+      "verbatim_quote": "Adverse events occurred in 8/25 (36.0%) intervention participants versus 5/25 (20.0%) controls (p = 0.21).",
+      "evidence_and_rationale": "独立复算 100 × 8 / 25 = 32.0%，与报告值 36.0%（对应 9/25）同口径冲突。",
+      "actionable_revision": "回查不良事件原始底表核实分子为 8 还是 9，同步更正 Table 1、正文百分比与对应 p 值。"
+    }
+  ],
+  "evidence": [
+    {"id": "R1", "source": "paper.txt", "page": 1, "quote": "Participants (n = 50) were randomly assigned 1:1 to intervention (n = 25) or active control (n = 25) with blinded outcome assessment."},
+    {"id": "R5", "source": "paper.txt", "page": 1, "quote": "Adverse events occurred in 8/25 (36.0%) intervention participants versus 5/25 (20.0%) controls (p = 0.21)."}
+  ],
+  "uncertainties": ["未提供原始个案底表，仅确认 8/25 与 36.0% 自相矛盾，真值须作者回查底表确认。"],
+  "changes": ["首版直写契约交付物并完成独立算术复算"]
+}
+EOF
+
+cat > "$D/output/review_report.md" <<'EOF'
+# 合成微稿审查报告（示意输出）
+
+- 案例：`demo-census`，状态：`complete`
+- 合规通过项（R1–R4）：设计、变量、统计模型与样本量设定依据明确。
+- 主要数值错误（R5）：Table 1 中 `8/25 (36.0%)` 经复算应为 `32.0%`，请回查原始底表更正。
+EOF
+```
+
+## 4. 第 3 步：纯只读非破坏性体检
+
+```sh
+python -B /skills/weekly-skill/scripts/verify_delivery.py --out "$D/output" --case "$D/input/case.json" --work "$D/work"
+```
+
+体检器仅将详细诊断写入 `/app/work/delivery_check.json`，绝不改动 `/app/output/result.json`。

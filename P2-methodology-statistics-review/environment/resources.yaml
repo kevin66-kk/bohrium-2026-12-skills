@@ -1,5 +1,5 @@
 name: manuscript-methods-audit
-version: "1.0"
+version: "2.0"
 language: zh-CN
 entrypoint: SKILL.md
 mount: /skills/weekly-skill
@@ -7,11 +7,14 @@ runtime:
   python: "3.9+"
   core: Python standard library
   commands:
-    - scripts/index_manuscript.py
-    - scripts/verify_review.py
+    - /skills/weekly-skill/scripts/index_manuscript.py
+    - /skills/weekly-skill/scripts/verify_delivery.py
   network: false
   needs_credentials: false
-  writes: [/app/work, /app/output]
+  writes:
+    index_manuscript: [/app/work]
+    verify_delivery: [/app/work]
+    agent_deliverables: [/app/output]
   inputs: [/input/case.json, task.md, /input/]
   limits:
     model_requests: 64
