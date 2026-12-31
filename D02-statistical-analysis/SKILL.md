@@ -1,52 +1,45 @@
 ---
 name: audit-research-statistics
-description: 分析科研 CSV、TSV、JSON 或 SQLite 表，核实字段、缺失和重复，依据设计计算描述统计、假设检验、效应与区间，生成可复算报告并核查输出契约。用于组间或配对比较、相关、回归和列联分析。
+description: 分析科研 CSV、TSV、JSON、Excel 或 SQLite 数据表，核实字段、缺失和重复，依据研究设计计算描述统计、假设检验、效应量与置信区间、多重比较校正及敏感性分析，按个案契约直接交付可复算报告与结构化结果。
 ---
 
-# 从原表到可核查的科研结论
+# 统计分析与结果解读
 
-先读 /input/case.json、实际 task.md、字典和材料。按原问题、指定方法、输出语言和 output_contract 逐项交付。脚本默认值只供探索。只读原件，在 /app/work 工作，尽早写 /app/output。不要从文件名推断结论。
+先读 `/input/case.json`、实际 `task.md`、数据字典与相关说明。严格只读 `/input` 原件，在 `/app/work` 做探索和复算，最终交付物写 `/app/output`。一切以原问题、指定统计方法、比较方向、语言和 `output_contract` 为准，绝不从文件名猜测结论。
 
-## 1 登记来源
-
-```sh
-S=/skills/weekly-skill/scripts
-W=/app/work
-O=/app/output
-C=/input/case.json
-mkdir -p "$W" "$O"
-python -B "$S/inspect_sources.py" --input /input --out "$O"
-```
-
-读 inspection.json 的来源、SHA、表结构、主外键、类型、总数、单位线索和异常。比对快照和库，重复来源不相加。SQLite 用 `--table '表'` 或 `--sql 'SELECT … ORDER BY …'` 固定列、筛选与方向，记录连接前后计数。失败用 Python csv/json 或 sqlite3 的 mode=ro、sqlite_master、PRAGMA table_info 和 COUNT(*) 定位，保留失败查询与原因。
-
-## 2 锁定分母和假设
-
-将 F 设为实际数据路径。核实观测单位、独立性、比较方向、结局、单位与字典位置，用 `--note` 记录依据。需要时对选定文件重跑步骤 1，加可重复的 `--missing=-999` 等经证实的全局缺失码。真零保留。默认保留重复，确认导出重复用 `--dedup exact`，一键一记录用 `--dedup key --key '列'`，冲突和缺键单列。1.5 IQR 只标记。混合单位、疑似录错或规则不适用时，在工作区用 Python 逐行记录原值、规则、派生值和行号，比较处理前后结果。无依据不换算。
-
-## 3 运行并保存
+## 1. 只读来源体检与口径锁定（写入 `/app/work/`）
 
 ```sh
-python -B "$S/run_stats.py" --input "$F" --out "$O" --plot --case "$C" --merge
+mkdir -p /app/work /app/output
+python -B /skills/weekly-skill/scripts/inspect_sources.py --input /input --out /app/work
 ```
 
-在同一命令加步骤 2 的参数、库表、`--unit` 和实际设计。仅自动选列时要复核。
-- `--group G --y Y` 独立组，首现组减次组。三组起先总体再校正两两。
-- `--mode paired --x X --y Y` 同一对象一行，差 X−Y。
-- `--mode association --x X --y Y --x-unit U` 相关与 Y 对 X 回归。
-- `--mode contingency --x X --y Y` 行×列，首列事件。一行一观察。
-- `--mode describe` 全部数值，按需指定组和 Y。
+检查 `/app/work/inspection.json` 中的来源 SHA-256、表结构、主外键、数据类型、总行数、单位线索与异常（遇 Excel 或复杂多表亦可用 Python `openpyxl`/`sqlite3(mode=ro)`/`csv` 补充探查）。先锁定分析分母、观测单位、独立性、比较方向、真零与全局缺失码（如 `-999`）及重复策略（默认保留，仅确认属导出重复才去重并记录样本守恒 `raw = used + excluded + duplicates_removed`）。无依据不换算单位、不把缺失填 0、不删除真实异常点。
 
-核对 stats_results.json 内 flow、cleaning、descriptive、diagnostics、tests。选法、局限及可选模板见 [决策指南](references/statistical-decision-guide.md)。多问题分目录跑，主结果留在 O，其余经步骤 5 索引。同族跨运行重校正。失败先以 csv.DictReader、statistics.mean/stdev 逐列统计非缺失 n 与缺失数，未知推断写 null 并说明。
+## 2. 执行精确统计分析（脚本工具 + 个案定制 Python 均可）
 
-## 4 解读与图
-
-读 stats_report.md、cleaned.csv、verification.svg。按任务说明方向、单位、估计、95% CI、自由度、原始与校正 p、假设及敏感性。区间针对参数。解释实际阈值、混杂与外推限制，不能断言因果或等效。图失败给轴与图型依据，要求实图时另绘。保留自动报告正文块不修改，可在 stats_report.md 末尾追加独立科研解读章节，并将契约扩展字段写入 extra.json。
-
-## 5 回读契约
+对标准双组/多组比较、配对比较、相关回归、列联表与描述统计，可直接用内置统计引擎快速出结果与复算报告（输出先存 `/app/work/stats_run` 以便审核）：
 
 ```sh
-python -B "$S/audit_stats_output.py" --out "$O" --case "$C"
+python -B /skills/weekly-skill/scripts/run_stats.py --input "$F" --out /app/work/stats_run --plot
 ```
 
-步骤 3 已合并 result.json。检查 audit.json。未知字段用工作区补充 JSON，例如 `{"主效应":{"$stats":"/tests/0/estimate"}}`，在上条命令追加 `--merge --extra "$W/extra.json"` 后再只读核查。按错误路径修复并重跑，交付代码、查询与证据定位。退出 0 仅代表一致性。失败手工用 json.load 逐项比对 case_id、契约键、status、evidence、uncertainties、样本守恒与报告数字。无法完成保留 partial、缺项及原因，勿编造。
+按实际设计追加 `--group G --y Y`、`--mode paired|association|contingency|describe`、`--x X`、`--table '表'`、`--sql 'SELECT ... ORDER BY ...'`、`--missing=-999`、`--dedup exact|key --key '列'`、`--unit U`。选法原则与局限见 [统计决策指南](references/statistical-decision-guide.md)。
+
+当个案需要**多变量回归、混合效应/重复测量、逻辑回归、生存分析、多指标分面或复杂敏感性分析**时，直接在 `/app/work` 编写并运行可复跑 Python（`scipy`/`numpy`/`statsmodels`）脚本计算，保留代码与全部中间数值；严禁心算或估算统计量！
+
+每项分析必须完整核对并报告：
+- 样本量流动（原始 → 去重/排除 → 有效分析 `n`）与描述统计（均值±SD、中位数/IQR、极值）；
+- 前提假设检验（正态性、方差齐性、独立性/配对结构、异方差/残差诊断）与对应方法选择依据；
+- **效应方向、点估计、95% CI、自由度、精确原始 `p` 值与多重比较校正 `p`（Holm / BH / Tukey）**及参数/非参数或去极值敏感性对比；
+- **科学解读边界**：区分统计学意义与实际/临床阈值，交代混杂、样本量与外推限制，**绝不把相关性断言为因果、绝不把 `p >= 0.05` 断言为等效或“无差异”**！
+
+## 3. 直接按契约交付 `/app/output/result.json` 与纯只读体检
+
+**直接按 `/input/case.json` 的真实 `output_contract` 写出 `/app/output/result.json`**（严格保留 `case_id`、补齐所有必填顶层字段与正确类型/枚举、诚实 `status`、`evidence`/`sources`、`uncertainties` 与变更记录），同时交付清晰可读的 `/app/output/stats_report.md`（若需图表或复现脚本一并保存至 `/app/output/`）。随后运行纯只读非破坏性体检器（结果写 `/app/work/delivery_check.json`，绝不修改或降级 `result.json`）：
+
+```sh
+python -B /skills/weekly-skill/scripts/verify_delivery.py --out /app/output --case /input/case.json --work /app/work
+```
+
+退出码 `1` 表示硬交付错误（JSON 非法、缺 `case_id`、缺必填 `output_contract` 字段或类型冲突），立即修复重跑；`warnings` 提示越界 `p` 值或倒置置信区间。如对单运行 `run_stats.py` 产物需深度数字复算，亦可选运行 `/skills/weekly-skill/scripts/audit_stats_output.py`。无法完成部分如实标 `partial` 并列明缺项与原因，绝不编造数字。
