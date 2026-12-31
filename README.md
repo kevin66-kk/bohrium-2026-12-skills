@@ -20,3 +20,7 @@ Reusable, pure-text AI Agent Skills and deterministic verification scripts devel
 
 - Pure UTF-8 text packages only (`SKILL.md`, `SUBMISSION.md`, scripts, templates, references, minimal synthetic examples, and `environment/resources.yaml`).
 - No private research data, no formal evaluation answers, no credentials or tokens, and no binary caches.
+- [E1 实验方案生成与优化 (`challenge-cf1995b5`)](./E1-experiment-plan-generation/SKILL.md)
+- [P3 引用与事实核验 (`challenge-cbe96f01`)](./P3-citation-fact-verification/SKILL.md)
+- [PPT1 学术 PPT 生成与编辑 (`ppt-6ad93034`)](./PPT1-academic-ppt-generation-editing/SKILL.md)
+- [PPT3 论文转学术 PPT (`ppt-c7b80f0d`)](./PPT3-paper-to-academic-ppt/SKILL.md)

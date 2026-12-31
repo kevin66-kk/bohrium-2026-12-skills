@@ -1,0 +1,32 @@
+name: generate-and-revise-plan
+version: "1.0.0"
+entrypoint: /app/submission/SKILL.md
+mount: /skills/weekly-skill
+runtime:
+  python: ">=3.9"
+  core: "Python standard library"
+  network: false
+  install: "无需安装核心依赖。运行时优先使用环境已有模块。"
+  optional:
+    - packages: ["PyMuPDF>=1.23", "pypdf>=4"]
+      source: ["https://pypi.org/project/PyMuPDF/", "https://pypi.org/project/pypdf/"]
+      purpose: "按此顺序尝试读取 PDF。无可用解析器或疑似扫描页时记录警告，不自动 OCR。"
+    - packages: ["openpyxl>=3.1"]
+      source: ["https://pypi.org/project/openpyxl/"]
+      purpose: "优先读取 XLSX，缺失时使用 zipfile 与 ElementTree。不执行工作簿公式。"
+  local_optional_install: "python -m pip install 'PyMuPDF>=1.23' 'pypdf>=4' 'openpyxl>=3.1'"
+  availability: "上述为可选兼容目标，程序运行时探测，不假定官方环境的具体安装状态。"
+paths:
+  inputs: /input
+  originals: [case.json, task.md]
+  material_types: [pdf, md, txt, json, csv, tsv, yaml, yml, xlsx]
+  working: /app/work
+  output: /app/output
+  artifacts: [result.json, plan_audit.json, experiment_plan.md]
+resources:
+  scripts: [scripts/inspect_plan_inputs.py, scripts/validate_plan.py]
+  reference: references/plan-design-standards.md
+  example: examples/minimal_example/example.md
+  origin: "随包原创脚本、设计规则和合成案例。正式科研依据只取自本次输入。"
+  maintenance: "修改契约映射或计费方式后，先重跑合成示例、篡改测试与独立复算。"
+
