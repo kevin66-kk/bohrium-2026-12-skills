@@ -1,0 +1,37 @@
+name: manuscript-methods-audit
+version: "1.0"
+language: zh-CN
+entrypoint: SKILL.md
+mount: /skills/weekly-skill
+runtime:
+  python: "3.9+"
+  core: Python standard library
+  commands:
+    - scripts/index_manuscript.py
+    - scripts/verify_review.py
+  network: false
+  needs_credentials: false
+  writes: [/app/work, /app/output]
+  inputs: [/input/case.json, task.md, /input/]
+  limits:
+    model_requests: 64
+    seconds: 900
+    tokens_per_response: 16384
+pdf:
+  requirement: "读 PDF 至少需要以下一种可用解析器。按序探测，均缺失时保留错误与其余可读材料。"
+  install: "仅本地缺依赖时预装其一。官方运行使用已有环境，不联网安装。"
+  candidates:
+    - package: PyMuPDF
+      source: https://pypi.org/project/PyMuPDF/
+      import_order: [pymupdf, fitz]
+      local_setup: "python -m pip install 'PyMuPDF>=1.24'"
+    - package: pypdf
+      source: https://pypi.org/project/pypdf/
+      local_setup: "python -m pip install 'pypdf>=4'"
+  ocr: false
+  limitations: "扫描页、损坏、加密、图中文字、跨栏和复杂表格须回查原件。"
+resources:
+  - references/review-rubric.md
+  - examples/minimal_example/example.md
+  - SUBMISSION.md
+provenance: "包内脚本与规则自编，例文为合成材料。无外部数据、模型权重或预制评测答案。"
