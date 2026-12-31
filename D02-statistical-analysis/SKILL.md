@@ -41,7 +41,7 @@ python -B "$S/run_stats.py" --input "$F" --out "$O" --plot --case "$C" --merge
 
 ## 4 解读与图
 
-读 stats_report.md、cleaned.csv、verification.svg。按任务说明方向、单位、估计、95% CI、自由度、原始与校正 p、假设及敏感性。区间针对参数。解释实际阈值、混杂与外推限制，不能断言因果或等效。图失败给轴与图型依据，要求实图时另绘。独立解释写入扩展字段，保留自动报告。
+读 stats_report.md、cleaned.csv、verification.svg。按任务说明方向、单位、估计、95% CI、自由度、原始与校正 p、假设及敏感性。区间针对参数。解释实际阈值、混杂与外推限制，不能断言因果或等效。图失败给轴与图型依据，要求实图时另绘。保留自动报告正文块不修改，可在 stats_report.md 末尾追加独立科研解读章节，并将契约扩展字段写入 extra.json。
 
 ## 5 回读契约
 

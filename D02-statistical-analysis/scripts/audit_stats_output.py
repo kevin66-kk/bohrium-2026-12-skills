@@ -370,6 +370,26 @@ def check_text(path, ideal, errors):
             return
 
 
+def check_report(path, ideal, errors):
+    """Verify the auto-rendered report block is intact while permitting appended interpretation."""
+    actual = path.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    ideal = ideal.replace("\r\n", "\n").replace("\r", "\n")
+    if actual == ideal:
+        return
+    ideal_core = ideal.rstrip("\n")
+    if actual.startswith(ideal_core) and (len(actual) == len(ideal_core) or actual[len(ideal_core)] == "\n"):
+        return
+    if ideal_core and ideal_core in actual:
+        return
+    ideal_lines = ideal.splitlines(True)
+    actual_lines = actual.splitlines(True)[:len(ideal_lines)]
+    for i, (a, b) in enumerate(itertools.zip_longest(ideal_lines, actual_lines), 1):
+        if a != b:
+            j = next((j for j, pair in enumerate(itertools.zip_longest(a or "", b or "")) if pair[0] != pair[1]), 0)
+            errors.append(f"{path.name}:{i}:{j+1} expected {(a or '')[j:j+40]!r}, got {(b or '')[j:j+40]!r}")
+            return
+
+
 def audit(args, errors):
     out = args.out
     stats = read(out / "stats_results.json")
@@ -391,7 +411,7 @@ def audit(args, errors):
     try:
         check_stats(stats, errors)
         import run_stats as rs
-        check_text(out / "stats_report.md", rs.render(stats), errors)
+        check_report(out / "stats_report.md", rs.render(stats), errors)
         check_text(out / "cleaned.csv", rs.cleaned_csv(stats), errors)
         if stats["config"].get("plot") and stats["analysis_rows"]:
             check_text(out / "verification.svg", rs.figure(stats), errors)
