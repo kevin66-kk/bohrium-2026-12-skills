@@ -2,6 +2,7 @@
 import argparse
 import base64
 import csv
+from decimal import Decimal
 import hashlib
 import io
 import json
@@ -19,8 +20,9 @@ import zipfile
 import zlib
 
 try:
-    from verify_delivery import contract_fields
+    from verify_delivery import contract_fields, field_specs
 except ImportError:  # Also allow a standalone copy for inspection only.
+    field_specs = None
     def contract_fields(contract):
         if isinstance(contract, dict):
             for k in ("properties", "fields", "required_fields", "required"):
@@ -51,6 +53,10 @@ PATTERNS = {k: re.compile(v, re.I) for k, v in TERMS.items()}
 # Narrower than the general clues. A match is a cue to review a clause, never
 # an assertion that the condition applies to any particular plan.
 HIDDEN = {k: re.compile(v, re.I) for k, v in {
+    "domain": TERMS["domain"] + r"|设备|材料|极限|红线|下界|上界|白名单|档位|至少|不得|不超过|权重|独立|equipment|material|tolerance|resolution|floor|ceiling|weight|caps",
+    "cost": TERMS["price"] + r"|tariff|fixed|stock|库存|预购|承诺",
+    "duration": TERMS["booking"] + r"|分钟|小时|完工|finish|time[ _-]?cap",
+    "exclusive_paths": r"互斥|二选一|分支|止损|路径|branch|mutually[ _-]?exclusive|alternative[ _-]?paths?",
     "exclusive_window": r"独占|独享|预约|时窗|预订|不可共享|禁止重叠|不得重叠|不得并行|不可并行|排他|"
                         r"exclusiv|(?<!p)reserv|book(?:ing|ed)|windows?|time[ _-]?slot|blackout|no[ _-]?overlap",
     "changeover": r"清洗|清洁|冲洗|换线|换型|切换|缓冲|清场|冷却|换批|"
@@ -117,10 +123,21 @@ def index_refs(rec, candidates, constraints, tree=None):
                                     candidate_locator=owner, kind=kind, note=bool(NOTE.search(scope)),
                                     numbers=[n for p in selected for n in NUMBER.findall(p)]))
 
-    def identity(loc, text, ident, version):
+    def identity(loc, text, ident, version, data=None):
         if ident[0] is not None or version[0] is not None:
+            fields = {}
+
+            def flatten(row, prefix=""):
+                for k, v in row.items():
+                    if key_name(k) in PLAN_IDS + GENERIC_IDS + VERSIONS or GROUP.fullmatch(key_name(k)):
+                        continue
+                    if isinstance(v, dict):
+                        flatten(v, prefix+k+".")
+                    else:
+                        fields[prefix+k] = v
+            flatten(data or {})
             candidates.append(dict(path=path, locator=loc, text=text, id=ident[0], version=version[0],
-                                   id_locator=ident[1], version_locator=version[1]))
+                                   id_locator=ident[1], version_locator=version[1], fields=fields))
 
     empty = (None, None)
 
@@ -144,11 +161,12 @@ def index_refs(rec, candidates, constraints, tree=None):
             if plan_id.lower() in ("version", "id", "plan", "plans", "candidate", "candidates"):
                 continue
             end = hits[i+1].start() if i+1 < len(hits) else len(text)
+            end = hit.end() + len(re.split(r"[，,、；;]\s*(?=[A-Za-z0-9]+[-_]v\d)", text[hit.end():end], maxsplit=1)[0])
             version = TEXT_VERSION.search(text, hit.end(), end)
             if (not version and len(plan_id) > 1 and plan_id.islower() and plan_id.isalpha()
                     and not re.search(r"[:=]|id|code", hit[0], re.I)):
                 continue
-            identity(loc, text, (plan_id, loc), (version[1], loc) if version else empty)
+            identity(loc, text[hit.start():end], (plan_id, loc), (version[1], loc) if version else empty)
         if len(candidates) == start and (plan_file or re.search(r"候选|方案|candidate|\bplan\b", text, re.I)):
             for version in TEXT_VERSION.finditer(text):
                 identity(loc, text, empty, (version[1], loc))
@@ -170,7 +188,7 @@ def index_refs(rec, candidates, constraints, tree=None):
                 owner = ptr or "/"
                 if version != empty or not nested:
                     identity(owner, " | ".join(v for v, _ in (ident, version) if v is not None),
-                             ident, version)
+                             ident, version, data)
             for k, child in data.items():
                 name, loc = key_name(k), pointer_at(ptr, k)
                 if name == "outputcontract":
@@ -214,7 +232,8 @@ def index_refs(rec, candidates, constraints, tree=None):
         ident, version = pair(fields, plan_file or fields.keys() & PLAN_LABELS or fields.keys() & set(VERSIONS))
         owner = loc if ident != empty or version != empty else None
         if owner:
-            identity(loc, raw or " | ".join(v for v, _ in cells.values()), ident, version)
+            identity(loc, raw or " | ".join(v for v, _ in cells.values()), ident, version,
+                     {headers[col]: v for col, v in labels.items() if headers.get(col)})
         for col, (value, ref) in cells.items():
             header = headers.get(col, "")
             clause(ref, value, header, owner)
@@ -759,6 +778,148 @@ def inspect(root, out):
                 contract_fields=contract_fields(contract), files=files, clues=clues, warnings=warnings)
 
 
+def contract_map(schema):
+    paths = {}
+
+    def visit(spec, path="", needed=None):
+        if isinstance(spec, str):
+            spec = {"type": spec}
+        if path and isinstance(spec, dict):
+            paths[path] = {k: spec[k] for k in ("type", "enum", "nullable", "minItems") if k in spec}
+            if needed is not None:
+                paths[path]["required"] = needed
+            if "items" in spec:
+                visit(spec["items"], path+"[]")
+        for key, (child, required) in field_specs(spec, root=not path).items():
+            visit(child, path+"."+key if path else key, required)
+    if field_specs:
+        visit(schema)
+    return paths or schema
+
+
+PLAN_HINTS = {
+    "parameters": r"参数|温度|压力|档位|转速|电压|param|value|temp|pressur|level|speed|setting|rpm|voltage|^(?:t|p|x|ms|ph)$",
+    "response": r"响应|指标|净值|产率|response|yield|metric|score|outcome|^y$",
+    "samples": r"样本|样品|重复|sample|rep|count|^n$",
+    "cost": r"成本|费用|预算|元|cost|price|budget|fee|cny",
+    "duration": r"工期|时长|周期|时间|分钟|duration|finish|time|cycle|hour|day",
+    "booking": r"预约|独占|窗口|book|reserv|window|slot",
+}
+
+
+def short(value):
+    s = json.dumps(value, ensure_ascii=False) if isinstance(value, (list, dict)) else str(value)
+    return value if len(s) <= 260 else s[:260]+"…"
+
+
+def plan_rows(refs, warnings):
+    # One source per version.
+    rows = {}
+    def rank(r):
+        return (not r["fields"], not (r["id"] and r["version"]), r["path"] != "case.json")
+    for r in sorted(refs, key=rank):
+        pair = r["id"], r["version"]
+        if pair in rows:
+            old = rows[pair]["fields"]
+            if any(str(old[k]) != str(v) for k, v in r["fields"].items() if k in old):
+                warnings.append(f"候选冲突 {pair}，回查 {r['path']} {r['locator']}")
+            continue
+        rows[pair] = r
+    result = []
+    if len(rows) > 3:
+        warnings.append("仅列优先三条，完整备选与歧义查 candidate_refs")
+    bases = {}
+    for r in list(rows.values())[:3]:
+        row = {k: r[k] for k in ("id", "version", "path", "locator")}
+        vals = r["fields"] or {"text": r["text"]}
+        row["fields"] = {k: short(v) for k, v in list(vals.items())[:32]}
+        if len(vals) > 32:
+            row["more"] = len(vals)-32
+        labels = []
+        for k, v in vals.items():
+            if v in (None, [], {}) or str(v).strip().lower() in ("", "-", "na", "n/a", "null", "未知"):
+                continue
+            if re.search(r"units?$|currency|basis|method|单位|币种|口径|测法", k, re.I):
+                bases.setdefault(k, set()).add(str(v))
+            else:
+                labels.append(k if k != "text" else str(v))
+        row["missing"] = [k for k in ("id", "version") if not r[k]] + [
+            k for k, regex in PLAN_HINTS.items() if not any(re.search(regex, s, re.I) for s in labels)]
+        result.append(row)
+    for key, vals in bases.items():
+        if len(vals) > 1:
+            warnings.append(f"可比性待核 {key} 有不同取值，统一口径后比较")
+    if len(result) != 3 or any(not (r["id"] and r["version"]) for r in result):
+        warnings.append("三份候选身份待核，查 candidate_refs 与原件")
+    return result
+
+
+BOUND = re.compile(r"([a-z]{1,32}|温度|压力|时长|浓度|转速)[/_ ]*(min|max|下限|上限|>=|<=|≥|≤)"
+                   r"[:：= ]*(-?\d+(?:\.\d+)?)\s*([a-z°℃%]*)", re.I)
+
+
+def brief(index):
+    warnings = index["warnings"].copy()
+    files = {f["path"]: f["text"] for f in index["files"]}
+    if any(f.get("json_valid") and f["path"] == "case.json" for f in index["files"]):
+        case = json.loads(files["case.json"])
+        if isinstance(case, dict):
+            case.pop("output_contract", None)
+            files["case.json"] = json.dumps(case, ensure_ascii=False)
+    proposals = plan_rows(index["candidate_refs"], warnings)
+    for path in re.findall(r'"(?:/input/)?([^"\n]+?\.(?:pdf|csv|xlsx?|txt|md|tsv|jsonl?|ya?ml))"',
+                           files.get("case.json", ""), re.I):
+        if path.removeprefix("./") not in files and "output" not in path and path != "result.json":
+            warnings.append("文件待核 " + path)
+    if "task.md" not in files:
+        warnings.append("请定位任务原文 task.md")
+    for label, pattern in (("单价", r"单价|每包|元/|price|(?<![a-z])rate|per_"),
+                           ("历史方差", r"variance|stddev|stdev|方差|标准差|(?<![a-z])(?:std|sd)(?![a-z])")):
+        if not any(re.search(pattern, s, re.I) for s in files.values()):
+            warnings.append(label + "未定位明示值，按原件核算或列未知")
+
+    clauses, limits = {}, {}
+    for r in index["constraint_refs"]:
+        path, loc, label, text = r["path"], r["locator"], r["context"], r["text"]
+        # Group axis and window endpoints.
+        array = label == loc and re.search(r"/\d+$", loc)
+        if array:
+            loc = loc[:array.start()]
+        key = path, loc, "" if array else label
+        values, kinds = clauses.setdefault(key, ({}, []))
+        values[r["locator"]] = text
+        if r["kind"] in kinds:
+            continue
+        kinds.append(r["kind"])
+        if r["candidate_locator"]:
+            continue
+        bound = re.fullmatch(r"/(floors|limits)/([^/]+)", label)
+        key = bound[2]+(" min" if bound[1]=="floors" else " max") if bound else label
+        for name, op, x, unit in BOUND.findall((key+" "+text).lower()):
+            low, high = limits.setdefault((name, unit), [[], []])
+            (low if op in ("min", "下限", ">=", "≥") else high).append(Decimal(x))
+    for (name, unit), (low, high) in limits.items():
+        if low and high and max(low) > min(high):
+            warnings.append(f"约束冲突线索 {name} 下界 {max(low)} > 上界 {min(high)} {unit}，核单位与适用范围")
+    hints = []
+    def priority(key):
+        path, loc, label = key
+        cap = re.search(r"budget|deadline|weight|floor|限额|预算|工期|权重", loc+label, re.I)
+        history = re.search(r"histor|历史", path+loc, re.I)
+        return (bool(history), not cap, path.endswith(".pdf"), path not in ("case.json", "task.md"), -len(clauses[key][1]))
+    for path, loc, context in sorted(clauses, key=priority):
+        if len(hints) == 48:
+            warnings.append(f"仅列48条线索，共{len(clauses)}条，继续查 constraint_refs")
+            break
+        values, kinds = clauses[path, loc, context]
+        text = values[loc] if loc in values else "[" + ", ".join(values.values()) + "]"
+        hints.append(dict(path=path, locator=loc, kinds=kinds,
+                          text=short(text if not context or context == loc else context+" "+text)))
+    return dict(case_id=index["case_id"], contract=contract_map(index["output_contract"]),
+                candidates=proposals, constraints=hints, warnings=warnings,
+                note="missing 仅指本版未定位，禁止跨版借值。省略处与原文查 opt_inputs.json。")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path)
@@ -768,19 +929,24 @@ def main():
     if not root.is_dir() or root == out or root in out.parents or out in root.parents:
         parser.error("use a readable input directory and separate work directory")
     delivery = Path("/app/output").resolve()
-    if out == delivery or delivery in out.parents:
+    if (out == delivery or delivery in out.parents or root == delivery
+            or delivery in root.parents or root in delivery.parents):
         parser.error("the input inventory belongs in work, never in the delivery directory")
     out.mkdir(parents=True, exist_ok=True)
-    dest = out / "opt_inputs.json"
-    if dest.is_symlink() or (dest.exists() and dest.stat().st_nlink != 1):
-        parser.error("linked index path")
+    dest, summary = out / "opt_inputs.json", out / "opt_brief.json"
+    for p in (dest, summary):
+        if p.is_symlink() or (p.exists() and p.stat().st_nlink != 1):
+            parser.error("linked index path")
     index = inspect(root, out)
     with dest.open("w", encoding="utf-8") as f:
         json.dump(index, f, ensure_ascii=False, indent=2, allow_nan=False)
         f.write("\n")
-    print(json.dumps(dict(index=str(dest), files=len(index["files"]), case_id=index["case_id"],
+    report = brief(index)
+    summary.write_text(json.dumps(report, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+    print(json.dumps(dict(index=str(dest), brief=str(summary), files=len(index["files"]), case_id=index["case_id"],
                           candidate_refs=len(index["candidate_refs"]), constraint_refs=len(index["constraint_refs"]),
-                          contract_fields=index["contract_fields"], warnings=len(index["warnings"]))))
+                          candidates=[[r["id"], r["version"]] for r in report["candidates"]],
+                          contract_fields=index["contract_fields"], warnings=len(report["warnings"]))))
 
 
 if __name__ == "__main__":

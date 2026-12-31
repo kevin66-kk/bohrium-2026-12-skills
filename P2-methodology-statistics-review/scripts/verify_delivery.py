@@ -6,6 +6,7 @@ import re
 import sys
 import unicodedata
 from bisect import bisect_right
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
@@ -46,84 +47,83 @@ def type_conflict(value, declared):
     return bool(choices)
 
 
-def check_value(value, spec, path, required, errors, warnings):
+def check_value(value, spec, path, required, errors):
     """Honor explicit schema constraints. Do not infer required keys from prose."""
     declared = spec.get("type")
+    allowed = spec.get("enum")
+    if isinstance(allowed, list) and not any(value == item and isinstance(value, bool) == isinstance(item, bool)
+                                             for item in allowed):
+        errors.append(f"{path} 枚举与契约不符，请核对取值与拼写")
+        return
     choices = declared if isinstance(declared, list) else [declared]
-    if value is None and (spec.get("nullable") is True or "null" in choices or any(
+    if value is None and (spec.get("nullable") is True or "null" in choices or
+            (declared is None and isinstance(allowed, list) and None in allowed) or any(
             isinstance(v, dict) and v.get("type") == "null"
             for k in ("anyOf", "oneOf") if isinstance(spec.get(k), list) for v in spec[k])):
         return
     if type_conflict(value, declared):
         errors.append(f"{path} 类型与契约不符，应为 {declared}")
         return
-    if required and (value is None or (isinstance(value, str) and missing(value))):
-        errors.append(f"必填字段 {path} 为空或含占位内容")
-    if isinstance(spec.get("enum"), list) and value not in spec["enum"]:
-        warnings.append(dict(code="enum_mismatch", field=path, detail="核对本案枚举与拼写"))
+    if required and (value is None or (isinstance(value, str) and not value.strip())):
+        errors.append(f"必填字段 {path} 为空")
+    elif isinstance(value, str) and not isinstance(allowed, list) and PLACEHOLDER.fullmatch(value.strip()):
+        errors.append(f"{path} 含占位内容")
     if isinstance(value, list):
         minimum = spec.get("minItems")
-        if required and not value and type(minimum) is int and minimum > 0:
-            errors.append(f"必填列表 {path} 为空，契约要求至少 {minimum} 项")
-        elif required and not value and minimum is None and path in {
-                "audit_rows", "audit_items", "checks", "assessments", "审查项"}:
-            warnings.append(dict(code="empty_review", field=path,
-                                 detail="逐项审查记录为空，核对是否应列出通过或待复核项"))
+        if required and type(minimum) is int and len(value) < minimum:
+            errors.append(f"必填列表 {path} 缺项，契约要求至少 {minimum} 项")
         item = spec.get("items")
         for i, row in enumerate(value):
             check_value(row, item if isinstance(item, dict) else {}, f"{path}[{i}]",
-                        required, errors, warnings)
-    elif isinstance(value, dict) and any(isinstance(spec.get(k), (list, dict))
-                                        for k in ("properties", "required", "fields")):
-        fields, needed = contract_specs(spec)
-        check_fields(value, fields, needed, path + ".", errors, warnings)
+                        False, errors)
+    elif isinstance(value, dict):
+        fields, needed = contract_specs(spec) if any(isinstance(spec.get(k), (list, dict, str)) for k in (
+            "properties", "required", "fields", "required_fields", "required_keys")) else ({}, [])
+        check_fields(value, fields, needed, path + ".", errors)
 
 
-def check_fields(obj, specs, required, prefix, errors, warnings):
-    for key, spec in specs.items():
+def check_fields(obj, specs, required, prefix, errors):
+    for key in required:
         if key not in obj:
-            if key in required:
-                errors.append(f"缺必填字段 {prefix}{key}")
-            continue
-        check_value(obj[key], spec, prefix + key, key in required, errors, warnings)
+            errors.append(f"缺必填字段 {prefix}{key}")
+    for key, value in obj.items():
+        check_value(value, specs.get(key, {}), prefix + key, key in required, errors)
 
 
-def check_contract(result, case, errors, warnings):
+def check_contract(result, case, errors):
     actual = result.get("case_id")
     if missing(actual):
         errors.append("result.json 缺少有效 case_id")
     elif "case_id" in case and (type(actual) is not type(case["case_id"]) or actual != case["case_id"]):
         errors.append("case_id 与 case.json 不一致")
     specs, required = contract_specs(case.get("output_contract", {}))
-    check_fields(result, specs, required, "", errors, warnings)
-    incomplete = str(result.get("status")).strip().lower() in INCOMPLETE
-    for key in ("status", "uncertainties"):
-        if (key not in result and key not in required) or (
-                key == "uncertainties" and incomplete and missing(result.get(key))):
-            warnings.append(dict(code="missing_context", field=key,
-                                 detail="按个案允许的形式交代运行状态、局限及所需补件"))
+    check_fields(result, specs, required, "", errors)
 
 
-def normalize(text):
-    text = unicodedata.normalize("NFKC", text).casefold()
+def normalize(text, source=False):
+    # Preserve case (mg/Mg), minus signs and exponents. Allow PDF line wraps.
+    text = unicodedata.normalize("NFC", text)
+    text = re.sub(r"(?<=[A-Za-z])[-‐][ \t]*\r?\n\s*(?=[A-Za-z])", "\x01" if source else "", text)
     text = re.sub(r"[\s\u00ad\u200b\ufeff]+", "", text)
-    text = re.sub(r"[‐‑‒–—―−﹣]", "-", text)
-    # Join split words while retaining minus signs and numeric range separators.
-    return re.sub(r"(?<=[a-z])-(?=[a-z])", "", text)
+    return re.sub(r"[‐‑‒–—―−﹣]", "-", text)
 
 
 QUOTE = re.compile(r"(?:quotes?|quotations?|quotedtext|verbatim(?:text)?|excerpts?|"
                    r"original(?:text|sentence|passage)|sourcetext|原文(?:片段|证据)?|"
-                   r"原句|引文|短引|摘录|摘引|原文引用)$")
+                   r"原句|引文|短引|摘录|摘引|原文引用)\d*$")
 PASS = {"pass", "passed", "verified_sound", "通过", "合规", "无问题", "核验合规"}
+LEVELS = {"critical", "major", "minor", "none"}
+KINDS = {"factual_or_numerical_error", "methodological_flaw", "reporting_gap",
+         "insufficient_evidence", "improvement_suggestion", "verified_sound"}
 GAP = {"reporting_gap", "报告缺失", "报告缺口", "缺报"}
 DEFECT = GAP | {"factual_or_numerical_error", "methodological_flaw", "事实错误", "数值错误", "方法缺陷"}
 PENDING = {"insufficient_evidence", "improvement_suggestion", "pending", "待复核", "证据不足", "建议"}
 CRITICAL = {"critical", "致命", "极严重"}
-SEVERE = CRITICAL | {"major", "high", "重大", "严重", "高"}
-REVISION = re.compile(r"(?:revisions?|revisionplan|recommendations?|actions?|fix(?:es)?|remediation|"
-                      r"corrections?|suggestions?|remedy|修[订改](?:方案|建议|措施)?|建议|整改措施)$")
+REVISION = re.compile(r"(?:revisions?|revision(?:plan|request|steps?|text|refs?|ids?)|recommendations?|actions?|"
+                      r"fix(?:es)?|remediation|corrections?|suggestions?|remedy|recommendedchange|"
+                      r"修[订改](?:方案|建议|措施|要求)?|建议|整改措施)$")
 GENERIC = re.compile(r"建议|请|作者|进一步|重新|进行|并|应|需[要]?|无需|加以|修改|修订|修正|更正|"
+                     r"通过|合规|合理|无问题|无需改动|verified_sound|"
                      r"重算|复算|计算|补[充报]|完善|说明|信息|相关|细节|内容|核对|核查|检查|"
                      r"复核|确认|明确|保留|原文|结果|问题|统计方法|分析|有关|表述|细化|处理|改进|"
                      r"\b(?:please|revise|fix|correct|recheck|check|verify|recalculate|clarify|report|"
@@ -138,14 +138,10 @@ def strings(value):
             yield from strings(item)
 
 
-def concrete_revision(fields):
-    for name, value in fields.items():
-        if not REVISION.search(name):
-            continue
-        for text in strings(value):
-            if not missing(text) and re.search(r"\d|[A-Za-z]{2}|[\u4e00-\u9fff]{2}", GENERIC.sub("", text)):
-                return True
-    return False
+def substantive(value):
+    return any(not missing(text) and text.strip().lower() not in {"none", "n/a", "not applicable", "暂无", "不适用"}
+               and re.search(r"\d|[A-Za-z]{2}|[αβχΔ]|[\u4e00-\u9fff]{2}", GENERIC.sub("", text))
+               for text in strings(value))
 
 
 def keys(obj):
@@ -160,7 +156,8 @@ def location(fields):
         fields = {**keys(where), **fields}
     source = next((fields[k] for k in ("source", "file", "filename", "sourcefile", "文件", "来源")
                    if isinstance(fields.get(k), str)), "")
-    page = next((fields[k] for k in ("page", "pages", "pageno", "pagenumber", "页码", "页")
+    page = next((fields[k] for k in ("physicalpage", "physicalpages", "物理页", "page", "pages",
+                                      "pageno", "pagenumber", "页码", "页")
                  if k in fields), None)
     if isinstance(where, str):
         match = re.match(r"([^,，;\n]+?\.(?:pdf|txt|md|csv|tsv|jsonl?|tex|markdown))\b", where, re.I)
@@ -181,8 +178,32 @@ def location(fields):
     return source, tuple(sorted(pages))
 
 
+RATIONALE = re.compile(r"(?:reason(?:s|ing)?|rationale|basis|why(?:sound|retain)?|justification|"
+                       r"explanation|supportingargument|理由|依据|判断说明|保留说明)$")
+EVIDENCE = re.compile(r"(?:evidence|support|citation|sourceref|quote|原文|证据|佐证|引文)(?:s|ids?|refs?|links?|map)?$")
+FACETS = {
+    "研究设计": r"研究设计|设计|分组|随机|盲法|对照|design|randomi[sz]|blinding|allocation",
+    "变量定义": r"变量|结局|暴露|编码|测量|终点定义|variables?|outcome|exposure|measurement|coding",
+    "统计方法": r"统计方法|统计分析|统计学|统计模型|检验方法|^方法$|^统计$|建模|statistic(?:s|al methods?|al analys)|model|^methods?$",
+    "样本量与检验效能": r"样本|效能|把握度|失访|sample size|power|attrition|enrollment",
+    "结果报告": r"结果|显著性|报告规范|统计报告|图表|表\d|效应量|results?|reporting|effect size",
+}
+
+
 def inspect_review(result, warnings):
-    quotes, seen, rows = {}, set(), []
+    quotes, rows = {}, []
+    central = keys(result)
+
+    def linked(fields, pattern):
+        # Evidence and actions can live in separate ledgers keyed by finding ID.
+        ident = fields.get("id", fields.get("findingid"))
+        return ident is not None and any(pattern.search(k) and (
+            (isinstance(v, dict) and str(ident) in v) or str(ident) in strings(v)) for k, v in central.items())
+
+    def has_basis(fields):
+        evidence = any((QUOTE.search(k) or EVIDENCE.search(k)) and not missing(v)
+                       for k, v in fields.items()) or linked(fields, EVIDENCE)
+        return evidence and any(RATIONALE.search(k) and substantive(v) for k, v in fields.items())
 
     def visit(value, path, context=None):
         if isinstance(value, list):
@@ -193,20 +214,22 @@ def inspect_review(result, warnings):
             tags = {v.strip().lower() for k, v in fields.items() if isinstance(v, str) and k in {
                 "findingtype", "issuetype", "type", "classification", "status", "verificationstatus",
                 "verdict", "category", "judgment", "判定", "类型", "状态", "核验状态"}}
-            level = str(fields.get("severity", fields.get("严重度", fields.get("严重程度", "")))).strip().lower()
-            seen.update(tags)
-            if fields.get("verifiedsound"):
-                seen.add("verified_sound")
-            if level or tags & (DEFECT | PASS | PENDING):
-                rows.append("\n".join(strings(value)))
-            if ((tags & PASS and level in SEVERE | {"minor", "轻微"}) or
-                    (tags & PENDING and level in SEVERE) or (tags & GAP and level in CRITICAL) or
-                    (tags & DEFECT and level in {"none", "无"})):
+            level = fields.get("severity", fields.get("严重度", fields.get("严重程度")))
+            level = level.strip().lower() if isinstance(level, str) else ""
+            audit_tag = tags & (DEFECT | KINDS) or (tags & (PASS | PENDING) and
+                        fields.keys() & {"facet", "check", "findingtype", "classification", "判定"})
+            if path != "$" and (level or audit_tag):
+                rows.append((path, fields, tags, level))
+            if level in CRITICAL and tags & (GAP | PASS | PENDING):
                 warnings.append(dict(code="severity_conflict", path=path, severity=level,
-                                     detail="核对判定与分级，critical 须有使主估计失效或推翻核心结论的确证"))
-            if tags & DEFECT and not concrete_revision(fields):
+                                     detail="缺报、待核、建议或通过不能证明主估计失效或核心结论被推翻"))
+            if tags & DEFECT and not (any(REVISION.search(k) and substantive(v) for k, v in fields.items())
+                                      or linked(fields, REVISION)):
                 warnings.append(dict(code="missing_revision", path=path,
                                      detail="本项未识别到具体修订，核对是否已指定重算方法、表格字段或应补条款"))
+            if tags & PASS and (audit_tag or level) and not has_basis(fields):
+                warnings.append(dict(code="missing_retention_basis", path=path,
+                                     detail="核对合规项是否有原文证据或对应索引，并说明满足的前提与保留范围"))
             for key, item in value.items():
                 name = re.sub(r"[\s_-]", "", key.casefold())
                 nested = None
@@ -218,20 +241,45 @@ def inspect_review(result, warnings):
             quotes.setdefault((value.strip(), *context), path)
 
     visit(result, "$")
-    if seen & (DEFECT | PENDING) and not seen & PASS and not seen & INCOMPLETE:
-        warnings.append(dict(code="missing_verified_sound",
-                             detail="未识别到合规保留判断。有原文依据且契约允许时说明通过范围，无需凑数"))
+    if len(rows) >= 2 and all(level in CRITICAL for _, _, _, level in rows):
+        warnings.append(dict(code="all_critical", detail="全篇均为 critical，逐条核证对主效应或核心结论的影响"))
     return quotes, rows
+
+
+def inspect_coverage(result, rows, markdown, warnings):
+    """Only check named audit dimensions. Issue-only contracts need not list passes."""
+    top = keys(result)
+    if str(top.get("status", top.get("runstatus", ""))).lower() in INCOMPLETE or any(top.get(k) for k in (
+            "unchecked", "unreviewed", "uncheckeditems", "notchecked", "未检查项", "未检查")):
+        return
+    audit = re.compile(r"\b(?:audit_?(?:items|rows)|checks|checklist|reviews?|review_?items|"
+                       r"assessments?|审查项|检查项)\[", re.I)
+    if not any(tags & PASS or audit.search(path) for path, _, tags, _ in rows):
+        return
+    labels = [v for _, fields, _, _ in rows for k, v in fields.items()
+              if k in {"check", "facet", "facets", "domain", "dimension", "aspect", "area", "reviewarea",
+                       "检查面", "检查项", "审查面", "维度"}]
+    coverage = top.get("coverage", top.get("覆盖范围", {}))
+    if isinstance(coverage, dict):
+        labels.extend(coverage)
+    labels.extend(strings(coverage))
+    names = "\n".join(strings(labels)).replace("_", " ").replace("-", " ")
+    found = {k for k, pat in FACETS.items() if re.search(pat, names, re.I | re.M)}
+    if not found:
+        return
+    missing_facets = [k for k, pat in FACETS.items() if k not in found and not re.search(pat, markdown, re.I | re.M)]
+    if missing_facets:
+        warnings.append(dict(code="facet_coverage", missing=missing_facets,
+                             detail="未识别这些检查面，按本案范围核对通过、待核或不适用依据"))
 
 
 def page_text(doc):
     # Keep physical page ends after joining wrapped words, including at page breaks.
     chunks, ends, numbers = [], [], []
     for page in doc["pages"]:
-        text = normalize(page["text"]) or "\0"  # never bridge an unreadable page
-        if chunks and re.search("[a-z]-$", chunks[-1]) and re.match("[a-z]", text):
-            chunks[-1] = chunks[-1][:-1]
-            ends[-1] -= 1
+        text = normalize(page["text"], source=True) or "\0"  # never bridge an unreadable page
+        if chunks and re.search("[a-zA-Z]-$", chunks[-1]) and re.match("[a-zA-Z]", text):
+            chunks[-1] = chunks[-1][:-1] + "\x01"
         ends.append((ends[-1] if ends else 0) + len(text))
         numbers.append(page["page"])
         chunks.append(text)
@@ -241,12 +289,19 @@ def page_text(doc):
 def matching_pages(doc, needle):
     text, ends, numbers = doc
     hits = set()
-    pos = text.find(needle)
-    while pos >= 0 and needle:
-        first = bisect_right(ends, pos)
-        last = bisect_right(ends, pos + len(needle) - 1)
+    if not needle:
+        return hits
+    pattern = re.escape(needle)
+    if "\x01" in text:
+        # Only a real end-of-line hyphen can stand for either spelling.
+        pattern = re.sub(r"(?<=[A-Za-z])(?=[A-Za-z])", "\x01?", pattern).replace(r"\-", "[-\x01]")
+    if re.match(r"\.?\d", needle):
+        # Do not turn a signed estimate into a positive value by trimming its sign.
+        pattern = r"(?<!^-)(?<![^\d]-)" + pattern
+    for m in re.finditer(pattern, text):
+        first = bisect_right(ends, m.start())
+        last = bisect_right(ends, m.end() - 1)
         hits.update(numbers[first:last+1])
-        pos = text.find(needle, pos + 1)
     return hits
 
 
@@ -278,31 +333,60 @@ def inspect_quotes(index, quotes, warnings):
                                  detail="引文命中其他物理页，核对印刷页偏移与跨页位置"))
 
 
-def inspect_signals(stats, review, warnings):
-    result, rows = review
-    body = "\0".join(strings(result))
-    compact = normalize(body)
+COUNT = re.compile(r"(?<![a-z_])(" + "|".join(sorted(LEVELS | KINDS)) +
+                   r"|审查项总数|审查项合计|共审查|total[_ ]items)(?:[ \t]*[=:：|][ \t]*|[ \t]+)"
+                   r"(\d{1,8})(?!\d|[.，,]\d|[%％])", re.I)
+P_NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)(?:[Ee][+-]?\d{1,3})?"
+P_LABEL = re.compile(rf"(?<![a-z_])(?:recomputed[_ ]p|复算(?:后)?\s*p值?)\s*[=:：]\s*"
+                     rf"({P_NUMBER})(?![\da-z%％]|[.，,]\d)", re.I)
 
-    # Match a computation within a single finding, never scattered page and item IDs.
-    def numbers(text):
-        return {Decimal(v) for v in re.findall(r"\d*\.?\d+", text)}
 
-    local = [nums for row in rows + body.split("\0") if len(nums := numbers(row)) >= 2]
-    for check in stats["checks"]:
-        if check.get("confidence", "high") != "high":
-            continue
-        raw, label = check["raw"], check.get("id")
-        if label and re.search(r"(?<![A-Za-z0-9])" + re.escape(label) + r"(?![A-Za-z0-9])", body):
-            continue
-        spans = [raw] + [x["raw"] for x in check.get("related", [])]
-        values = numbers("\n".join(spans))
-        if all(normalize(s) in compact for s in spans) or (
-                len(values) >= 2 and any(values <= group for group in local)):
-            continue
-        warnings.append(dict(code="unmentioned_signal", signal=check.get("code"), id=label,
-                             source=check.get("source"), page=check.get("page"),
-                             line=check.get("line"), raw=raw[:160],
-                             detail="未识别到此数值线索的回查记录，核对口径后再决定是否列入"))
+def paired_p(rows, markdown):
+    """Only pair explicit recomputed p values with a unique, line-leading item ID."""
+    source, target = {}, {}
+    for _, fields, _, _ in rows:
+        ident = str(fields.get("id", fields.get("findingid", "")))
+        raw = str(fields.get("recomputedp", fields.get("复算p", "")))
+        source[ident] = raw if ident not in source and re.fullmatch(P_NUMBER, raw) else None
+    for line in markdown.splitlines():
+        match = re.match(r"[\s#|+-]*(?:\d+[.)]\s+)?[\[【]?([\w.-]+?)(?=[\]】\s,，:：|、]|\.\s)", line)
+        if match and source.get(match[1]):
+            plain = re.sub(r'「[^」]*」|“[^”]*”|"[^"]*"', "", line)
+            target.setdefault(match[1], []).extend(P_LABEL.findall(plain))
+    for ident, values in target.items():
+        if len(values) == 1:
+            a, b = Decimal(source[ident]), Decimal(values[0])
+            if 0 <= a <= 1 and 0 <= b <= 1:
+                tolerance = sum(Decimal(".5").scaleb(v.as_tuple().exponent) for v in (a, b))
+                yield ident, a, b, abs(a-b) > tolerance
+
+
+def inspect_report(rows, markdown, report):
+    """Compare only explicit, unambiguous totals, never unrelated numbers in quotations."""
+    markdown = markdown.replace("*", "").replace("\x60", "")
+    expected = {"total_items": len(rows)}
+    if all(level in LEVELS for _, _, _, level in rows):
+        counts = Counter(level for _, _, _, level in rows)
+        expected.update({k: counts[k] for k in LEVELS})
+    if all(len(tags & KINDS) == 1 for _, _, tags, _ in rows):
+        counts = Counter(k for _, _, tags, _ in rows for k in tags & KINDS)
+        expected.update({k: counts[k] for k in KINDS})
+    reported = {}
+    for label, value in COUNT.findall(markdown) if rows else ():
+        key = label.lower() if label.lower() in LEVELS | KINDS else "total_items"
+        reported.setdefault(key, set()).add(int(value))
+    matched = {k: next(iter(v)) for k, v in reported.items() if k in expected and len(v) == 1}
+    differences = {k: {"json": expected[k], "markdown": v} for k, v in matched.items() if v != expected[k]}
+    p_ids = []
+    for ident, a, b, conflict in paired_p(rows, markdown):
+        p_ids.append(ident)
+        if conflict:
+            differences[ident + ".recomputed_p"] = {"json": str(a), "markdown": str(b)}
+    report.update(count_fields_checked=list(matched), p_values_checked=p_ids,
+                  report_checked=bool(matched or p_ids))
+    if differences:
+        report["warnings"].append(dict(code="report_mismatch", differences=differences,
+                                       detail="审查记录与报告统计不一致，请核对汇总范围、复算值与交付版本"))
 
 
 def diagnose(out, case_path, work):
@@ -322,16 +406,25 @@ def diagnose(out, case_path, work):
     except (OSError, ValueError, RecursionError) as exc:
         warnings.append(dict(code="case_unavailable", detail=f"无法核对个案契约 | {exc}"))
         case = {}
-    check_contract(result, case, errors, warnings)
+    check_contract(result, case, errors)
     quotes, rows = inspect_review(result, warnings)
     report["unique_quotes"] = len({q[0] for q in quotes})
-    for filename, inspect, data in (("manuscript_index.json", inspect_quotes, quotes),
-                                    ("stats_signals.json", inspect_signals, (result, rows))):
+    markdown = ""
+    try:
+        markdown = (out / "review_report.md").read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeError) as exc:
+        warnings.append(dict(code="report_unavailable", detail=f"无法比对审查报告 | {exc}"))
+    inspect_coverage(result, rows, markdown, warnings)
+    inspect_report(rows, markdown, report)
+    if quotes:
+        filename = "manuscript_index.json"
         try:
             index = load_json(work / filename)
             if "case_id" in index and "case_id" in case and index["case_id"] != case["case_id"]:
                 raise ValueError("个案不同，请重建索引")
-            inspect(index, data, warnings)
+            inspect_quotes(index, quotes, warnings)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
             warnings.append(dict(code="diagnostic_unavailable", file=filename, detail=str(exc)))
     return report
@@ -347,7 +440,7 @@ def main():
     report = diagnose(out, args.case, work)
     report["ok"] = not report["errors"]
     try:
-        if work == out or out in work.parents:
+        if any(work == path or path in work.parents for path in (out, Path("/app/output").resolve())):
             raise ValueError("工作目录不可位于交付目录中")
         work.mkdir(parents=True, exist_ok=True)
         save(work / "delivery_check.json", report)

@@ -1,136 +1,117 @@
-# 最小调用示例
+# 最小调用示例 · 合成教学试验
 
-以下微稿、契约与交付物全部为合成示意。演示同一个分子冲突如何影响统计解释。请在已挂载 Skill 的环境按顺序运行各段，正式案例直接使用实际输入和契约。
+输入和输出均为合成示例。在挂载 Skill 的同一 shell 顺序执行，正式审查遵从实际契约。
 
-## 准备示例
+## 1. 准备输入并只读索引
 
 ```sh
 D=$(mktemp -d)
 mkdir -p "$D/input" "$D/work"
-
 cat > "$D/input/task.md" <<'EOF'
-逐项核对分组、结局、检验选择、样本来源和主结果。附原句、位置、定性、分级、影响与修订。用中文交付审查报告。
+核查分配与主变量、次要分析单位、样本量依据披露及主结论。仅据全文，给出逐项证据、分级、影响及可验收的修订或保留理由。
 EOF
-
 cat > "$D/input/case.json" <<'EOF'
 {
-  "case_id": "demo-census",
+  "case_id": "demo-wald",
   "output_contract": {
     "type": "object",
-    "required": ["case_id", "status", "summary", "audit_items", "evidence", "uncertainties", "changes"],
+    "required": ["case_id","status","audit_items","uncertainties","changes"],
     "properties": {
-      "case_id": {"type": "string"},
-      "status": {"type": "string", "enum": ["complete", "partial", "failed"]},
-      "summary": {"type": "string"},
-      "audit_items": {"type": "array", "minItems": 1},
-      "evidence": {"type": "array"},
-      "uncertainties": {"type": "array"},
-      "changes": {"type": "array"}
+      "status": {"type":"string","enum":["complete","partial","failed"]},
+      "audit_items": {"type":"array","minItems":1},
+      "uncertainties": {"type":"array"},
+      "changes": {"type":"array"}
     }
   }
 }
 EOF
-
 cat > "$D/input/paper.txt" <<'EOF'
-Methods
-Fifty independent participants were randomized 1:1 to intervention or control.
-The primary event was at least one readmission by day 28, counted once per participant.
-We prespecified a two-sided Fisher exact test at alpha = 0.05.
-This feasibility cohort included all 50 available participants, 25 per arm, with complete follow-up.
-Results
-Intervention events: 8/25 (36.0%).
-Table 1. Primary events by day 28
-| Outcome | n/N (%) |
-|---|---|
-| Intervention events | 9/25 (36.0%) |
-| Control events | 2/25 (8.0%) |
+方法
+学生随机分配至新旧自学课程，中央系统隐藏分配，评分员设盲。
+预设唯一主终点为第30天得分（满分100，越高越好），比较新减旧的均值差。
+主分析用双侧 Wald z 检验及其反演区间，H₀为差值零，α=0.05。
+每组入组50人，全部完成并纳入分析。
+次要终点为每人两次测验的平均用时。按200个独立观测作组间 t 检验。
+结果
+主分析未舍入的均值差、标准误和 z 均为1。
+均值差=1.00，95% CI [-0.96, 2.96]，p=0.010。
+两组内同一学生两次用时的相关系数均为0.80。
+结论
+仅凭主检验显著，认定新课程提高得分。
 EOF
-```
-
-## 1. 只读索引
-
-```sh
 python -B /skills/weekly-skill/scripts/index_manuscript.py --input "$D/input" --out "$D/work"
 ```
 
-对照 `$D/work/manuscript.txt` 与 `stats_signals.json` 中的比例及跨节线索，核对第 7、11、12 行和方法节。
+通读 `$D/work/manuscript.txt`。对照 `stats_signals.json` 的 `p_ci_conflict`，回查方法第4行和结果第8至9行。
 
-## 2. 复算与直接交付
+## 2. 复算并直写示意输出
 
-先保留原稿的两种可能，固定对照组计数，按行输入事件与非事件人数。两次计算用于评估冲突的影响，不能确定哪组数字真实。
+用未舍入 z 复算，取 `z_p`。区间端点已舍入，反推的 `p` 仅作交叉核对。
 
 ```sh
-python -B /skills/weekly-skill/scripts/stat_check.py percent 8 25 36.0
-python -B /skills/weekly-skill/scripts/stat_check.py table 8 17 2 23
-python -B /skills/weekly-skill/scripts/stat_check.py table 9 16 2 23
-
+python -B /skills/weekly-skill/scripts/stat_check.py ci 1.00 -0.96 2.96 --p 0.010 --z 1.00
 mkdir -p "$D/output"
 cat > "$D/output/result.json" <<'EOF'
 {
-  "case_id": "demo-census",
+  "case_id": "demo-wald",
   "status": "complete",
-  "summary": "合成示例已按五项审查，四项有据保留。干预组主事件计数冲突，可能改变双侧检验的显著性判断。",
   "audit_items": [
     {
-      "id": "R1", "facet": "分组", "finding_type": "verified_sound", "severity": "none",
-      "location": {"source": "paper.txt", "page": 1, "section": "Methods", "line": 2},
-      "verbatim_quote": "Fifty independent participants were randomized 1:1 to intervention or control.",
-      "rationale": "明确了随机分组、对照与分配比，核验范围限于上述描述。",
-      "actionable_revision": "保留分组描述。"
+      "id": "R1", "facet": "结果报告", "finding_type": "factual_or_numerical_error", "severity": "critical",
+      "location": {"source":"paper.txt","page":1,"section":"结果","line":9},
+      "verbatim_quote": "均值差=1.00，95% CI [-0.96, 2.96]，p=0.010。",
+      "evidence": [
+        {"source":"paper.txt","page":1,"section":"方法","line":4,"quote":"主分析用双侧 Wald z 检验及其反演区间，H₀为差值零，α=0.05。"},
+        {"source":"paper.txt","page":1,"section":"结果","line":8,"quote":"主分析未舍入的均值差、标准误和 z 均为1。"},
+        {"source":"paper.txt","page":1,"section":"结论","line":12,"quote":"仅凭主检验显著，认定新课程提高得分。"}
+      ],
+      "rationale": "z=(1−0)/1=1，双侧 p=2[1−Φ(1)]≈0.3173>0.05，95% CI≈1±1.96×1=[−0.96,2.96] 含零。所报 p 有误，优效断言失去唯一依据。",
+      "actionable_revision": "回查模型输出。按所列原值更正 p 为0.3173，改述为未证实优效，核对 z、CI 和 p 判断一致。"
     },
     {
-      "id": "R2", "facet": "结局", "finding_type": "verified_sound", "severity": "none",
-      "location": {"source": "paper.txt", "page": 1, "section": "Methods", "line": 3},
-      "verbatim_quote": "The primary event was at least one readmission by day 28, counted once per participant.",
-      "rationale": "主终点为28日内是否再入院，时点、二分类与每人只计一次均明确。",
-      "actionable_revision": "保留定义。"
+      "id": "R2", "facet": "统计方法", "finding_type": "methodological_flaw", "severity": "major",
+      "location": {"source":"paper.txt","page":1,"section":"方法","line":6},
+      "verbatim_quote": "次要终点为每人两次测验的平均用时。按200个独立观测作组间 t 检验。",
+      "evidence": [{"source":"paper.txt","page":1,"section":"结果","line":10,"quote":"两组内同一学生两次用时的相关系数均为0.80。"}],
+      "rationale": "独立单位为2×50=100人。两次用时正相关，将100×2=200次视作独立可能低估标准误。次要推断须重做，不影响主得分。",
+      "actionable_revision": "按学生算(用时1+用时2)/2，再作组间 Welch t 检验。核每组50个均值，重报均差、95% CI、t、df 和双侧 p。"
     },
     {
-      "id": "R3", "facet": "检验", "finding_type": "verified_sound", "severity": "none",
-      "location": {"source": "paper.txt", "page": 1, "section": "Methods", "line": 4},
-      "verbatim_quote": "We prespecified a two-sided Fisher exact test at alpha = 0.05.",
-      "rationale": "结合R1和R2，两独立组的个体二分类计数可用预设双侧 Fisher 精确检验。",
-      "actionable_revision": "保留检验方法。"
+      "id": "R3", "facet": "样本量与检验效能", "finding_type": "reporting_gap", "severity": "minor",
+      "location": {"source":"paper.txt","page":1,"section":"方法","line":5},
+      "verbatim_quote": "每组入组50人，全部完成并纳入分析。",
+      "rationale": "50+50=100人均纳入。通读全文并查样本量、把握度及人数，未见计划依据。仅限制设计复核，不改变主检验复算，不能推断未估算或效能不足。",
+      "actionable_revision": "方法补目标均差和方差来源、双侧α、把握度、失访预留及算法，供复算计划人数。若按可用人数入组，披露实际约束。"
     },
     {
-      "id": "R4", "facet": "样本来源", "finding_type": "verified_sound", "severity": "none",
-      "location": {"source": "paper.txt", "page": 1, "section": "Methods", "line": 5},
-      "verbatim_quote": "This feasibility cohort included all 50 available participants, 25 per arm, with complete follow-up.",
-      "rationale": "可行性研究已说明可得全样本来源，25+25=50且随访完整。未据此推断确证性效能充足。",
-      "actionable_revision": "保留样本来源说明。"
-    },
-    {
-      "id": "R5", "facet": "主结果", "finding_type": "factual_or_numerical_error", "severity": "major",
-      "location": {"source": "paper.txt", "page": 1, "section": "Results", "line": 7},
-      "verbatim_quote": "Intervention events: 8/25 (36.0%).",
-      "rationale": "见证据E1和E2，同一终点与分母下100×8/25=32.0%，100×9/25=36.0%。固定对照组2/25，按R3复算双侧 Fisher，(8,17;2,23) 的 p≈0.07375，(9,16;2,23) 的 p≈0.03743。两种情形跨过0.05，影响主结果解释，尚不能确定正确计数。",
-      "actionable_revision": "按28日内至少一次再入院从原始清单按人去重，核两组事件数和分母，统一正文与表1的 n/N (%)，用核实后的2×2表重算双侧 Fisher p，按可行性研究范围修订解释。"
+      "id": "R4", "facet": "研究设计与变量定义", "finding_type": "verified_sound", "severity": "none",
+      "location": {"source":"paper.txt","page":1,"section":"方法","line":2},
+      "verbatim_quote": "学生随机分配至新旧自学课程，中央系统隐藏分配，评分员设盲。",
+      "evidence": [{"source":"paper.txt","page":1,"section":"方法","line":3,"quote":"预设唯一主终点为第30天得分（满分100，越高越好），比较新减旧的均值差。"}],
+      "rationale": "随机对照、分配隐藏和评分盲法降低选择与测量偏倚风险。时点、量尺及方向明确，正差表示新课程均分更高，显著性见R1。",
+      "actionable_revision": "保留第2至3行，沿用第30天新减旧的定义。"
     }
   ],
-  "evidence": [
-    {"id": "E1", "source": "paper.txt", "page": 1, "table": "Table 1", "line": 11, "quote": "| Intervention events | 9/25 (36.0%) |"},
-    {"id": "E2", "source": "paper.txt", "page": 1, "table": "Table 1", "line": 12, "quote": "| Control events | 2/25 (8.0%) |"}
-  ],
-  "uncertainties": ["底表未提供，仅确认报告不一致，无法确定真实分子。"],
-  "changes": ["已复算两种情形，未修改原稿。"]
+  "uncertainties": ["未取得学生级数据，无法量化次要分析修正幅度。"],
+  "changes": ["已按报告原值复算主检验，未修改原稿。"]
 }
 EOF
-
 cat > "$D/output/review_report.md" <<'EOF'
-# demo-census 合成审查报告
+# demo-wald 合成审查报告
 
-完成五项核查。paper.txt 第1页方法节第2至5行支持保留 R1–R4 所列的分组、结局、检验和全样本来源描述。
+已审完指定范围。以下均见 paper.txt 第1页。critical=1 major=1 minor=1 none=1
 
-R5 为主要数值矛盾。结果第7行「Intervention events: 8/25 (36.0%).」与表1第11行「| Intervention events | 9/25 (36.0%) |」分子不同。8/25 是32%，9/25 是36%。固定表1第12行对照组2/25，双侧 Fisher 的 p 分别约0.07375和0.03743，可能改变主结果解释。
-
-请按人去重核实28日内再入院记录，统一正文与表1的计数和比例，重算并报告双侧 Fisher p。原始清单缺失，暂不能选择真值。
+- R1 结果报告，critical。方法4、结果8–9及结论12行。「均值差、标准误和 z 均为1」得双侧 p=2[1−Φ(1)]≈0.3173，与「95% CI [-0.96, 2.96]，p=0.010」中的 p 冲突。核原输出，更正 p，撤回优效断言。
+- R2 统计方法，major。方法6及结果10行。「按200个独立观测」忽略学生内「相关系数均为0.80」，标准误可能偏小。每组50人按个人均值重跑 Welch t，补均差、95% CI、t、df 和双侧 p。无个人数据，影响幅度待核。
+- R3 样本量与检验效能，minor。方法5行「每组入组50人」，全文未报计划依据，仅影响设计复核。补可复算人数的参数和算法，或披露实际约束。
+- R4 研究设计与变量定义，none。方法2–3行「隐藏分配」「评分员设盲」降低偏倚风险。保留随机分组及预设的「第30天得分」，沿用新减旧方向。
 EOF
 ```
 
-## 3. 体检
+## 3. 只读体检
 
 ```sh
 python -B /skills/weekly-skill/scripts/verify_delivery.py --out "$D/output" --case "$D/input/case.json" --work "$D/work"
 ```
 
-查看 `$D/work/delivery_check.json`，体检器不会改写示例交付物。此处 complete 指已完成指定范围的审查，真实事件数仍待作者核实。
+查看 `$D/work/delivery_check.json`。体检通过只表示机器核验范围内无硬错误，逐项判断仍需依原稿复核。

@@ -3,7 +3,7 @@ import argparse
 import json
 import re
 import sys
-from decimal import Decimal, Inexact, localcontext
+from decimal import Decimal
 from pathlib import Path
 
 
@@ -40,7 +40,7 @@ def field_specs(contract, root=False):
     explicit = ("required", "required_fields", "required_keys", "required_output_fields",
                 "required_result_fields", "required_top_level_fields", "required_json_fields")
     groups = ("properties", "fields", "output_fields", "result_json_fields", "field_types", "types",
-              "optional", "optional_fields") + explicit
+              "optional", "optional_fields", "field_enums", "enums") + explicit
     present = [k for k in groups if isinstance(contract.get(k), (list, dict))]
     if not present:
         if not root:
@@ -64,6 +64,8 @@ def field_specs(contract, root=False):
         for name, spec in entries(contract[group]):
             if not name.strip():
                 continue
+            if group in ("field_enums", "enums") and isinstance(spec, list):
+                spec = {"enum": spec}
             if isinstance(spec, str):
                 spec = {"type": spec}
             if not isinstance(spec, dict):
@@ -74,7 +76,7 @@ def field_specs(contract, root=False):
             if spec.get("optional") is True:
                 required = False
             old_spec, old_required = fields.get(name, ({}, False))
-            if group in ("field_types", "types"):
+            if group in ("field_types", "types", "field_enums", "enums"):
                 required = old_required
             fields[name] = ({**old_spec, **spec}, required or group in explicit)
     return fields
@@ -95,7 +97,7 @@ TYPES = {"object": dict, "array": list, "string": str, "boolean": bool,
          "number": (int, Decimal), "integer": int, "null": type(None)}
 
 
-def check_value(value, spec, path, required, errors, warnings, root=False):
+def check_value(value, spec, path, required, errors, root=False):
     kind = spec.get("type") if isinstance(spec, dict) else spec
     schema = spec if isinstance(spec, dict) else {}
     items = schema.get("items")
@@ -106,14 +108,15 @@ def check_value(value, spec, path, required, errors, warnings, root=False):
     kinds = kind if isinstance(kind, list) else [kind]
     kinds = [s.strip().lower() for s in kinds if isinstance(s, str)]
     kinds = [ALIASES.get(s, s) for s in kinds]
-    if value is None and ("null" in kinds or schema.get("nullable") is True):
-        return
-    if required and (value is None or isinstance(value, str) and (
+    options = schema.get("enum")
+    nullable = "null" in kinds or schema.get("nullable") is True or (
+        not kinds and isinstance(options, list) and None in options)
+    if required and ((value is None and not nullable) or isinstance(value, str) and (
             not value.strip() or MARKER.fullmatch(value.strip()))):
         errors.append(f"placeholder: {path}")
         return
-    # Unknown prose declarations and unions involving unknown types are advisory.
-    if kinds and all(k in TYPES for k in kinds):
+    # Unknown prose descriptions are not type declarations.
+    if kinds and all(k in TYPES for k in kinds) and not (value is None and nullable):
         def matches(k):
             if k in ("number", "integer") and isinstance(value, bool):
                 return False
@@ -123,42 +126,46 @@ def check_value(value, spec, path, required, errors, warnings, root=False):
         if not any(matches(k) for k in kinds):
             errors.append(f"type_conflict: {path} expected {'|'.join(kinds)}, got {type(value).__name__}")
             return
+    if isinstance(options, list) and not any(equal_json(value, v) for v in options):
+        errors.append(f"enum_conflict: {path} outside {options!r}")
     if isinstance(value, dict):
         fields = field_specs(spec, root=root)
-        if root and not fields:
-            warnings.append("contract: no field list recognized, compare case.json manually")
         for name, (child, needed) in fields.items():
             if name in value:
-                check_value(value[name], child, f"{path}.{name}", needed, errors, warnings)
+                check_value(value[name], child, f"{path}.{name}", needed, errors)
             elif needed:
                 errors.append(f"missing_required: {path}.{name}")
     elif isinstance(value, list):
         for i, child in enumerate(value):
-            check_value(child, items or {}, f"{path}[{i}]", required and child is not None,
-                        errors, warnings)
+            check_value(child, items or {}, f"{path}[{i}]", required and child is not None, errors)
     if required and isinstance(value, (dict, list)) and not value:
         minimum = schema.get("minItems" if isinstance(value, list) else "minProperties")
         if isinstance(minimum, int) and minimum > 0:
             errors.append(f"placeholder: {path} explicitly requires nonempty content")
-        else:
-            warnings.append(f"empty: {path} confirm that zero entries are justified")
 
 
-def leaves(value, key="", page=""):
+def equal_json(a, b):
+    """JSON booleans are distinct from 0 and 1, including inside enums."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(equal_json(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(equal_json(x, y) for x, y in zip(a, b))
+    return a == b and isinstance(a, bool) == isinstance(b, bool)
+
+
+def leaves(value, key=""):
     if isinstance(value, dict):
-        page = value.get("page", value.get("pages", value.get("page_number", "")))
         for name, child in value.items():
-            yield from leaves(child, name, page)
+            yield from leaves(child, name)
     elif isinstance(value, list):
         for child in value:
-            yield from leaves(child, key, page)
-    elif isinstance(value, str) or value is True:
-        yield key, str(value), page
+            yield from leaves(child, key)
+    elif isinstance(value, str):
+        yield key, value
 
 
 FILE = re.compile(r"([\w.+-]{1,240}\.(?:pdf|csv|tsv|txt|md|xlsx|json|ya?ml))(?![a-z0-9])", re.I)
 PAGE = re.compile(r"^[\s#:：,，(（\[]*(?:pp?\.?|pages?|第)\s*[:=.]?\s*(\d+)(?:\s*[-–至]\s*(\d+))?", re.I)
-DOI = re.compile(r"\b10\.\d{4,9}/[-._;()/:a-z0-9]+", re.I)
 
 
 def objects(value, path="$"):
@@ -175,17 +182,14 @@ def field(row, *names):
     return next((row[k] for k in names if k in row and row[k] is not None), None)
 
 
-def inventory(case_path, work, case, warnings):
+def inventory(path, case):
     try:
-        index = read_json(work / "opt_inputs.json")
-        if not isinstance(index["files"], list):
-            raise ValueError("expected a file list")
-        if index.get("case_id", case.get("case_id")) != case.get("case_id"):
-            raise ValueError("stale case index")
-    except (OSError, ValueError, ArithmeticError, KeyError, TypeError, RecursionError):
-        warnings.append("source: index unavailable, page and identifier checks limited")
-        index = {"files": [{"path": p.name} for p in case_path.parent.glob("*") if p.is_file()]}
-    return index
+        index = read_json(path)
+        if isinstance(index, dict) and index.get("case_id") == case.get("case_id"):
+            return index
+    except (OSError, ValueError, ArithmeticError, RecursionError):
+        pass
+    return {}
 
 
 QUOTE_KEYS = ("quote", "exact_quote", "short_quote", "verbatim", "excerpt", "原文短引", "短引", "引文", "原文")
@@ -240,9 +244,15 @@ def located_text(record, locator):
 
 def quote_checks(result, values, records, corpus, warnings):
     # Resolve against indexed names only. Never open a path supplied by a result.
+    found = False
+
     def check(quote, file, locator):
+        nonlocal found
         phrase = "".join(quote.split()).strip('"“”‘’')
         if not phrase:
+            return
+        found = True
+        if not records:
             return
         source, where = corpus, "indexed text"
         if file:
@@ -254,7 +264,13 @@ def quote_checks(result, values, records, corpus, warnings):
                 warnings.append(f"source: unknown or ambiguous quote location {where}")
                 return
             try:
-                source = located_text(options[0], locator)
+                record = options[0]
+                span = PAGE.match(locator.strip())
+                scans = [p["page"] for p in record.get("pages", []) if p.get("scan_suspected")]
+                if not record.get("text") or any(not span or int(span[1]) <= n <= int(span[2] or span[1])
+                                                 for n in scans):
+                    return  # A missing OCR layer cannot contradict a visual citation.
+                source = located_text(record, locator)
             except (ValueError, TypeError, IndexError, KeyError, StopIteration, RecursionError):
                 warnings.append(f"source: unresolved literal quote location {where}")
                 return
@@ -295,9 +311,7 @@ def quote_checks(result, values, records, corpus, warnings):
             for quote in row[key] if isinstance(row[key], list) else [row[key]]:
                 if isinstance(quote, str):
                     check(quote, file, loc)
-    for key, value, _ in values:
-        if result is None and key in QUOTE_KEYS:
-            check(value, "", "")
+    for key, value in values:
         if key in QUOTE_KEYS or not re.search(r'[“「"]', value):
             continue
         for part in re.split(r"[；;\n]", value):
@@ -322,53 +336,7 @@ def quote_checks(result, values, records, corpus, warnings):
                         loc = (page[0] + " " if page else "") + line
                 if file or re.search(r"(?:短引|引文|原文|quote)[:： ]*$", before, re.I):
                     check(next(g for g in m.groups() if g), file, loc)
-
-
-def source_checks(values, case_path, work, case, warnings, result=None, index=None):
-    """Check locators against the inventory, never open a path supplied by a result."""
-    if index is None:
-        index = inventory(case_path, work, case, warnings)
-    records = [f for f in index["files"] if isinstance(f, dict) and isinstance(f.get("path"), str)]
-    corpus = "\n".join([json.dumps(case, ensure_ascii=False, default=str)] +
-                       [f["path"] + "\n" + str(f.get("text", "")) for f in records])
-    quote_checks(result, values, records, corpus, warnings)
-    corpus = corpus.lower()
-    generated = {p.name.lower() for p in work.glob("*") if p.is_file()} if work.is_dir() else set()
-    pages = {}
-    for f in records:
-        name = Path(f["path"]).name.lower()
-        numbers = pages.setdefault(name, set())
-        for entry in f.get("pages") or []:
-            if isinstance(entry, dict) and "page" in entry:
-                numbers.add(str(entry["page"]))
-    for key, value, page in values:
-        if key.lower() in ("source_id", "source_ids", "document_id", "doc_id"):
-            if value.lower() not in corpus:
-                warnings.append(f"source: unknown input identifier {value}")
-        for doi in DOI.findall(value):
-            if doi.rstrip(".;)").lower() not in corpus:
-                warnings.append(f"source: DOI absent from indexed text {doi}")
-        for match in FILE.finditer(value):
-            name = match[1].lower()
-            if name in ("result.json", "parameter_optimization_plan.md", "opt_inputs.json"):
-                continue
-            if (name in generated and name not in pages and
-                    re.search(r"工作区|中间产物|/app/work/|work(?:space|ing directory)", value[:match.start()], re.I)):
-                continue
-            if name not in pages:
-                # Allow spaces and punctuation inside actual input filenames.
-                prefix = value[:match.end()].lower()
-                actual = max((p for p in pages if prefix.endswith(p)), key=len, default=None)
-                if not actual:
-                    warnings.append(f"source: unknown input file {match[1]}")
-                    continue
-                name = actual
-            if pages[name]:
-                inline = PAGE.match(value[match.end():])
-                refs = inline.groups() if inline else re.findall(r"\d+", str(page))
-                for number in refs:
-                    if number and number not in pages[name]:
-                        warnings.append(f"source: {name} page {number} absent from index")
+    return found
 
 
 # Match the inventory's aliases; keep this checker independently callable.
@@ -378,8 +346,6 @@ PLAN_IDS = ("candidateid", "planid", "candidateplanid", "proposalid", "candidate
 PLAN_VERSIONS = ("version", "versionid", "versionno", "versionnumber", "planversion", "candidateversion",
                  "candidateplanversion", "revision", "rev", "ver", "planrev", "版本", "版本号", "方案版本",
                  "候选版本", "候选方案版本", "方案版本号")
-PLAN_GROUP = re.compile(r"(?:versioned|original|input)?(?:candidate|proposed|alternative|候选|备选|原始)?"
-                        r"(?:plans?|candidates?|versions?|proposals?|方案|候选|版本)(?:ids?|list|versions|列表|清单|版本)?")
 ASSESSMENT = re.compile(
     r"assess|evaluat|verdict|feasib|fits|check|review|pass|fail|accept|reject|audit|decision|status|chosen|"
     r"violation|witness|slack|constraint|budget|cost|duration|reason|tradeoff|validat|_ok$|"
@@ -393,143 +359,6 @@ def identity(row):
     return field(fields, *PLAN_IDS) or "", field(fields, *PLAN_VERSIONS) or ""
 
 
-def version_checks(case, index, result, plan, warnings):
-    expected = []
-    for path, row in objects(case):
-        if "output_contract" in path:
-            continue
-        for key, group in row.items():
-            if not PLAN_GROUP.fullmatch(re.sub(r"[\W_]+", "", key.casefold())):
-                continue
-            if isinstance(group, list):
-                for item in group:
-                    if isinstance(item, dict):
-                        expected.append(identity(item))
-                    elif (isinstance(item, (str, int)) and not isinstance(item, bool)
-                          and not FILE.search(str(item))):
-                        expected.append((str(item), ""))
-            elif isinstance(group, dict):
-                if any(identity(group)):
-                    expected.append(identity(group))
-                else:
-                    for label, item in group.items():
-                        if isinstance(item, dict):
-                            pid, ver = identity(item)
-                            expected.append((pid or label, ver))
-    expected = [pair for pair in expected if any(pair)]
-    refs = [r for r in (index.get("candidate_refs") or []) if isinstance(r, dict)]
-    structured = [r for r in refs if str(r.get("path", "")).lower().endswith(
-        (".json", ".tsv", ".csv", ".xlsx", ".xlsm", ".xml"))]
-    if not expected:
-        # Prefer structured records to passing mentions in articles and footnotes.
-        rows = [r for r in refs if r.get("path") == "case.json"] or structured or refs
-        expected = [identity(row) for row in rows if any(identity(row))]
-    # Resolve partial labels only through complete pairs explicitly present in the materials.
-    by_id, by_version = {}, {}
-    for ref in structured:
-        pid, ver = identity(ref)
-        if pid and ver:
-            by_id.setdefault(pid, []).append((pid, ver))
-            by_version.setdefault(ver, []).append((pid, ver))
-    pairs = []
-    for pid, ver in dict.fromkeys(expected):
-        if pid and ver:
-            pairs.append((pid, ver))
-        elif pid:
-            pairs.extend(by_id.get(pid, [(pid, "")]))
-        else:
-            pairs.extend(by_version.get(ver, [("", ver)]))
-    expected = list(dict.fromkeys(pairs))
-    if not expected:
-        expected = [("", f"v{i}") for i in (1, 2, 3)]
-    elif len(expected) != 3:
-        warnings.append(f"versions: found {len(expected)} candidate identities, check all three against originals")
-
-    matched = set()
-    for path, row in objects(result):
-        if re.search(r"\.(?:tasks?|lines|items|timeline|jobs|工序|明细)(?:\[|\.|$)", path, re.I):
-            continue
-        if not any(ASSESSMENT.search(k) and v is not None and v != "" for k, v in row.items()):
-            continue
-        rid, rev = identity(row)
-        keyed = path.rsplit(".", 1)[-1]
-        candidates = []
-        for pair in expected:
-            pid, ver = pair
-            if pid and ver:
-                ok = pid in (rid, keyed) and (rev == ver or (not rev and ver == keyed))
-            else:
-                ok = (rid or rev or keyed) == pid if pid else (rev or rid or keyed) == ver
-            if ok:
-                candidates.append(pair)
-        if len(candidates) == 1:
-            matched.add(candidates[0])
-
-    # Accept distinct lines/sections, never a bare list of the three names.
-    if len(matched) == len(expected):
-        return
-    sections = re.split(r"(?m)^#{1,6}\s+", plan)
-    for line in plan.splitlines() + sections[1:]:
-        if not ASSESSMENT.search(line):
-            continue
-        hits = [pair for pair in expected
-                if all(re.search(r"(?<![A-Za-z0-9])" + re.escape(token) + r"(?![A-Za-z0-9])", line)
-                       for token in pair if token)]
-        if len(hits) == 1:
-            matched.add(hits[0])
-    for pair in expected:
-        if pair not in matched:
-            title = " / ".join(filter(None, pair))
-            warnings.append(f"versions: no independent assessment located for {title}")
-
-
-CLAIM = re.compile(
-    r"已(?:经)?(?:完成|开展|实施|执行|进行)(?:了)?(?:本次|真实|实际|现场|实体|实验室|全部){0,3}(?:实验|试验)|"
-    r"已(?:经)?(?:获|取得|通过|完成|落实|实际|真实)?[^。，；\n]{0,10}"
-    r"(?:审批|批准|获批|许可|审批通过|报价|预[约订]|实测|执行|完成实验|完成试验)|"
-    r"(?:实验|试验|测量|现场操作)(?:工作)?已(?:经)?(?:执行|完成|开展|实施)|"
-    r"(?:审批|伦理|安全|预约|设备|机时)[^。，；\n]{0,8}已(?:经)?(?:确认|通过|批准|获批|落实)|"
-    r"(?:未来响应|未来结果|本次实验|本次试验)[^。，；\n]{0,8}(?:实测|已完成)|"
-    r"(?:实际|正式|真实)(?:供应商)?报价(?:为|是|已|[：:])?|供应商(?:已)?(?:给出|提供|出具)(?:了)?正式报价|"
-    r"\b(?:approved|approval (?:granted|obtained)|(?:real|actual|formal|official) (?:vendor |supplier )?quot(?:es?|ations?)|"
-    r"(?:measured|observed) future (?:responses?|results?|outcomes?)|"
-    r"(?:experiments?|trials?|lab work|laboratory work|runs?) (?:\w+ ){0,3}(?:completed|executed|performed|conducted)|"
-    r"(?:performed|executed|conducted|completed) (?:the |our )?(?:real |actual |laboratory |lab )?(?:experiments?|trials?|runs?)|"
-    r"(?:safety approved|ethics approved|real quote|future response measured|experiment executed) true)\b", re.I
-)
-NEGATED = re.compile(
-    r"未(?!来)|不|无(?:真实|实际|正式|供应商|未来|任何|实测|审批|报价|执行|法)|尚无|没有|严禁|不得|并非|"
-    r"非(?:真实|正式|供应商)|待确认|待核|是否|需取得|待取得|若获|假设|历史|文献|"
-    r"\b(?:no|not|never|without|pending|unapproved|historical|if|hypothetical)\b", re.I
-)
-
-
-def response_checks(result, text, warnings):
-    prediction = r"预测|预估|模型估计|predict|forecast|estimate"
-    observation = r"实测|观测|历史|待测|未来测量|measur|observ|histor|future data"
-    if re.search(prediction, text) and not re.search(observation, text):
-        warnings.append("response: label predictions separately from historical observations and pending measurements")
-    for path, row in objects(result):
-        for key, val in row.items():
-            if not re.fullmatch(r"(?:response|yield|响应|产率)(?:_?value|值)?", key, re.I):
-                continue
-            if isinstance(val, (dict, list, bool)) or not re.search(r"\d", str(val)):
-                continue
-            label = " ".join(str(row.get(k, "")) for k in ("type", "kind", "basis", "source", "origin", "label", "口径"))
-            if not re.search(prediction + "|" + observation, f"{path} {label} {val}", re.I):
-                warnings.append(f"response: {path}.{key} lacks prediction or observation label")
-    for part in re.split(r"[。，,；;\n]", text):
-        if re.search(r"(?:响应|产率|response|yield)(?:值|结果| score| value)?\s*(?:为|是|[：:=])?\s*[-+]?\d", part):
-            if not re.search(prediction + "|" + observation + r"|阈值|目标|计划|假设|target|threshold", part):
-                warnings.append(f"response: unlabelled response in {part.strip()[:90]}")
-        part = re.sub(r"\s*([=＝])\s*", r"\1", part)
-        if re.search(r"(?:预测|估计)(?:值|响应|结果)?(?:即|就是|等同于|当成|算作|视为|为|已|[=＝])"
-                     r"(?:真实|已|未来)?(?:实测|观测)|(?:实测|观测)(?:值|响应|结果)?(?:即|就是|等同于|来自|采用|[=＝])"
-                     r"(?:模型)?预测|predictions? (?:are|as|=) (?:actual |real )?(?:measurements?|observations?)", part):
-            if not NEGATED.search(part):
-                warnings.append(f"response: possible prediction/measurement conflation {part.strip()[:90]}")
-
-
 def numeric(x):
     if not isinstance(x, (Decimal, int, str)) or isinstance(x, bool):
         return None
@@ -540,143 +369,228 @@ def numeric(x):
         return None
 
 
-def check_sum(path, parts, total, keys, warnings, fixed=0):
-    if isinstance(parts, dict):
-        parts = list(parts.values())
-    total, fixed = numeric(total), numeric(fixed)
-    if not isinstance(parts, list) or not parts or total is None or fixed is None:
-        return
-    values = [numeric(field(item, *keys) if isinstance(item, dict) else item) for item in parts]
-    if None not in values:
-        actual = sum(values, fixed)
-        if actual != total:
-            warnings.append(f"arithmetic: {path} computed {actual}, reported {total}")
+def parameters(row):
+    """Only original, identically named columns can support a borrowing warning."""
+    result = {}
+    for key, value in row.items():
+        if key in ("values", "parameters", "params", "settings", "original", "point", "参数", "原案") and isinstance(value, dict):
+            result.update(parameters(value))
+        elif not isinstance(value, (list, dict, bool)) and value not in ("", None):
+            result[key.rsplit(".", 1)[-1]] = value
+    return result
 
 
-def structured_sums(path, row, warnings):
-    costs = field(row, "lines", "cost_items", "cost_parts", "cost_components", "cost_breakdown",
-                  "costs", "budget_items", "budget_breakdown", "费用明细")
-    total = field(row, "total_cost", "cost_total", "total", "总费用", "总成本")
-    if costs is None and total is not None:
-        costs = field(row, "items", "breakdown")
-    fixed = field(row, "fixed", "fixed_cost", "fixed_fee", "固定费")
-    # Check subtotal + fixed only when additional non-itemized charges are absent.
-    if not any(row.get(k) for k in ("tax", "shipping", "discount", "surcharge", "fee", "rounding")):
-        check_sum(f"{path} cost", costs, total, ("subtotal", "amount", "cost", "小计", "金额"),
-                  warnings, fixed if fixed is not None else 0)
-    # Only explicit additive durations. A list of DAG tasks or machine loads is not a sum.
-    mode = str(field(row, "mode", "execution_mode", "strategy", "排程方式") or "").lower()
-    parallel = any(row.get(k) for k in ("parallel", "overlap", "concurrent", "timeline", "critical_path", "并行"))
-    if not parallel and mode not in ("parallel", "concurrent", "dag", "并行"):
-        durations = field(row, "durations", "serial_durations", "duration_parts", "duration_components",
-                          "time_parts", "time_breakdown", "串行时长")
-        if durations is None and mode in ("serial", "sequential", "串行"):
-            durations = field(row, "steps", "tasks")
-        length = field(row, "total_duration", "total_time", "duration_total", "总工期", "总时长")
-        check_sum(f"{path} duration", durations, length, ("duration", "time", "时长"), warnings)
-    if "slack" in row:
-        check_sum(f"{path} budget", [total, row["slack"]], row.get("budget"), (), warnings)
-        check_sum(f"{path} deadline", [row.get("finish"), row["slack"]], row.get("deadline"), (), warnings)
-    if "reserve" in row:
-        check_sum(f"{path} worst_cost", [row.get("nominal_cost"), row["reserve"]], row.get("worst_cost"),
-                  (), warnings)
-    # In the scheduler's ledger, critical_duration excludes waiting and parallel siblings.
-    timeline, chain = row.get("timeline"), row.get("critical_path")
-    if isinstance(timeline, dict) and isinstance(chain, list) and "critical_duration" in row:
-        durations = []
-        for name in chain:
-            task = timeline.get(str(name))
-            if not isinstance(task, dict):
-                return  # an unscheduled task has no times to add
-            start, end = numeric(task.get("start")), numeric(task.get("end"))
-            if start is None or end is None:
-                return
-            durations.append(end - start)
-        check_sum(f"{path} critical_duration", durations, row["critical_duration"], (), warnings)
+def same(x, y):
+    return x == y or (numeric(x) is not None and numeric(x) == numeric(y))
 
 
-NUMBER = r"\d{1,55}(?:\.\d{1,55})?"
-UNIT = r"(?:万元|元|分钟|小时|秒|天|日|分|CNY|USD|RMB|minutes?|mins?|hours?|hrs?|days?|h|s)"
-QUANTITY = NUMBER + "(?:" + UNIT + ")?"
-EQUATION = re.compile(rf"(?<![\d.,*/×xX+-])({QUANTITY}(?:[+*×xX-]{QUANTITY}){{1,64}})"
-                      rf"=(-?{NUMBER})({UNIT})?(?![\d+*/×xX-]|\.\d)", re.I)
-CONTEXT = re.compile(r"成本|预算|费用|金额|合计|总价|机时|用时|工时|工期|时长|cost|time|price|duration|budget|[￥¥$]", re.I)
+def label(pair):
+    return "/".join(filter(None, pair))
 
 
-def equation_checks(key, value, warnings):
-    # No eval. Accept only same-unit decimal sums/differences of products.
-    compact = re.sub(r"[\s￥¥$]", "", value).replace("＝", "=").replace("＋", "+")
-    for match in EQUATION.finditer(compact):
-        units = {u.lower() for u in re.findall(UNIT, match[0], re.I)}
-        if len(units) > 1 or (not units and not CONTEXT.search(key + value)):
+def resolve(value, expected):
+    if isinstance(value, dict):
+        pair = identity(value)
+        if pair in expected:
+            return pair
+        value = label(pair)
+    matches = [pair for pair in expected if str(value) in (*filter(None, pair), label(pair), "@".join(pair))]
+    return matches[0] if len(matches) == 1 else None
+
+
+def versions(rows, result, plan, warnings):
+    expected = {identity(r): parameters(r.get("fields", r)) for r in rows
+                if isinstance(r, dict) and any(identity(r)) and isinstance(r.get("fields", r), dict)}
+    assessed = {}
+    if not expected:
+        return expected, assessed
+    locators = {identity(r): r.get("locator") for r in rows if isinstance(r, dict) and r.get("locator")}
+    for path, row in objects(result):
+        if not any(ASSESSMENT.search(k) and v is not None and v != "" for k, v in row.items()):
             continue
-        left = re.sub(UNIT, "", match[1], flags=re.I)
-        actual = Decimal(0)
-        for term in re.split(r"(?=[+-])", left):
-            product = Decimal(1)
-            for factor in re.split(r"[*×xX]", term):
-                product *= Decimal(factor)
-            actual += product
-        if actual != Decimal(match[2]):
-            warnings.append(f"arithmetic: {key} {match[0][:160]} computed {actual}")
+        if re.search(r"\.(?:tasks?|lines|items|timeline|jobs|工序|明细|recommendation|choice|decision)\b", path):
+            continue
+        pair = identity(row)
+        if pair not in expected:
+            pair = resolve(path.rsplit(".", 1)[-1], expected)
+        if not pair:
+            continue
+        assessed.setdefault(pair, row)
+        source = expected[pair]
+        ref = field(row, "candidate_ref", "original_locator", "candidate_locator")
+        if ref in locators.values() and pair in locators and locators[pair] != ref:
+            warnings.append(f"cross_version: {label(pair)} references {ref}, expected {locators[pair]}")
+        for name, actual in parameters(row).items():
+            # Recomputed totals can legitimately differ from claimed costs.
+            if name not in source or same(source[name], actual) or re.search(
+                    r"cost|price|fee|duration|response|version|^id$|费用|成本|周期|响应|版本", name, re.I):
+                continue
+            if any(name in other and same(other[name], actual) for other in expected.values()):
+                warnings.append(f"cross_version: {label(pair)} {name}={actual}, original {source[name]}")
+    # Credit an individual Markdown assessment, never a bare list of IDs.
+    missing = expected.keys() - assessed.keys()
+    if missing:
+        for line in plan.splitlines() + re.split(r"(?m)^#{1,6}\s+", plan)[1:]:
+            if not ASSESSMENT.search(line):
+                continue
+            hits = [p for p in expected if all(re.search(
+                r"(?<![A-Za-z0-9])" + re.escape(x) + r"(?![A-Za-z0-9])", line) for x in p if x)]
+            if len(hits) == 1:
+                missing.discard(hits[0])
+    if missing:
+        warnings.append("versions: no independent assessment for " + ", ".join(map(label, sorted(missing))))
+    return expected, assessed
 
 
-def arithmetic_checks(result, values, warnings):
-    with localcontext() as ctx:
-        ctx.prec = 100
-        ctx.traps[Inexact] = True
-        for path, row in objects(result):
+def exclusive(path, row, warnings):
+    branches = field(row, "paths", "branch_costs", "exclusive_costs", "branches", "互斥路径")
+    worst = numeric(field(row, "worst_cost", "worst_case_cost", "最坏费用", "最坏成本"))
+    if isinstance(branches, dict):
+        branches = list(branches.values())
+    if not isinstance(branches, list) or not branches or worst is None:
+        return
+    amounts = [numeric(field(item, "cost", "path_cost", "total_cost", "费用") if isinstance(item, dict)
+                       else item) for item in branches]
+    if None not in amounts and worst > max(amounts) and worst == sum(amounts):
+        warnings.append(f"exclusive: {path} worst_cost={worst} sums alternatives, max={max(amounts)}")
+
+
+def decision(case, result, plan, expected, assessed, warnings):
+    choice = field(result, "recommendation", "choice", "decision", "selected", "recommended",
+                   "recommended_point", "recommended_parameters", "推荐", "推荐点", "主推")
+    if isinstance(choice, dict):
+        selected = field(choice, "selected", "winner_id", "choice", "recommendation")
+        if selected is not None:
+            choice = selected
+    pair = resolve(choice, expected)
+    linked = assessed.get(pair, {})
+    recommendation = choice if isinstance(choice, dict) else {}
+    values = {**expected.get(pair, {}), **parameters(linked), **parameters(recommendation)}
+    if any(r.get(k) is False for r in (linked, recommendation)
+           for k in ("fits", "feasible", "safety_ok", "eligible", "material_ok", "in_window")):
+        warnings.append(f"boundary: selected {label(pair) if pair else 'point'} marked infeasible")
+    domains = case.get("domains")
+    if isinstance(domains, dict):
+        from calc_param_opt import violations
+        for name, spec in domains.items():
+            if name not in values:
+                continue
             try:
-                structured_sums(path, row, warnings)
-            except ArithmeticError:
-                warnings.append(f"arithmetic: review decimal precision at {path}")
-        for key, value, _ in values:
-            if "=" in value or "＝" in value:
-                try:
-                    equation_checks(key, value, warnings)
-                except ArithmeticError:
-                    warnings.append("arithmetic: review precision of the reported equation")
+                if violations(values, {name: spec}):
+                    warnings.append(f"boundary: {name}={values[name]} outside domain")
+            except (ArithmeticError, TypeError, ValueError, KeyError):
+                continue  # Unsupported domain, no inference.
+    for group in ("limits", "floors", "safety_limits", "hard_limits", "material_limits", "caps"):
+        rules = case.get(group)
+        if not isinstance(rules, dict):
+            continue
+        for name, spec in rules.items():
+            # Honour an explicit minimum or maximum before defaulting to an upper cap.
+            side = "min" if group == "floors" else "max"
+            explicit = re.fullmatch(r"(min|max)_(.+)|(.+)_(min|max)", name)
+            if explicit:
+                side = explicit[1] or explicit[4]
+                if name not in values:
+                    name = explicit[2] or explicit[3]
+            elif group == "limits" and name not in values:
+                name = re.sub(r"^(?:safety|material|equipment)_", "", name)
+            value = numeric(values.get(name))
+            if value is None:
+                continue
+            bounds = spec if isinstance(spec, dict) else {side: spec}
+            for side, op in (("min", "<"), ("max", ">")):
+                limit = numeric(bounds.get(side))
+                if limit is not None and (value < limit if op == "<" else value > limit):
+                    warnings.append(f"boundary: {name}={value} {op} {group}.{name} {limit}")
+
+    # Compare only a unique, labelled recommendation. What-if tables are out of scope.
+    headings = re.finditer(r"(?im)^[ \t#>*-]*(?:最终|首选)?(?:推荐|主推|选择|choice|recommendation)"
+                           r"(?:方案|候选|版本|点)?[ \t:：*为]+([^\s，。,；;*]+)([^\n]*)", plan)
+    choices = [(resolve(m[1], expected), m[2]) for m in headings]
+    alternate = {p for p, _ in choices if p}
+    if pair and len(alternate) == 1 and pair not in alternate:
+        warnings.append(f"consistency: JSON {label(pair)} vs Markdown {label(alternate.pop())}")
+    # A recommendation paragraph may put cost and finish on the same line.
+    for p, tail in choices:
+        if p and p == pair and not re.search(r"若|如果|假如|改选|备选|相比|\bif\b", tail, re.I):
+            plan += "\n" + re.sub("[，。；,;]", "\n", tail)
+    for key, pattern in (("worst_cost", r"最坏(?:费用|成本)|worst[_ ]cost"),
+                         ("worst_finish", r"最晚完工|最坏完工|worst[_ ]finish")):
+        amount = numeric(recommendation.get(key, linked.get(key, result.get(key))))
+        cap = "budget" if key == "worst_cost" else "deadline"
+        ceiling = numeric(case.get(cap))
+        if cap == "budget" and ceiling is None and isinstance(case.get("tariff"), dict):
+            ceiling = numeric(case["tariff"].get(cap))
+        if (recommendation or pair) and amount is not None and ceiling is not None and amount > ceiling:
+            warnings.append(f"boundary: {key}={amount} > {cap} {ceiling}")
+        stated = set(map(Decimal, re.findall(r"(?im)^[ \t#>*-]*(?:推荐(?:点|方案)?)?(?:" + pattern +
+                                            r")[ \t:：*=为]+(\d+(?:\.\d+)?)", plan)))
+        if amount is not None and len(stated) == 1 and amount not in stated:
+            warnings.append(f"consistency: JSON {key}={amount} vs Markdown {stated.pop()}")
 
 
-def review(result, out, case_path, work, case, warnings):
+def confirmations(result, plan, text, warnings):
+    confirmations = " ".join(f"{k} {v}" for _, row in objects(result) for k, v in row.items()
+                             if v and re.search(r"confirm|signoff|approval|确认|待核", k, re.I))
+    confirmations += "\n" + "\n".join(line for line in plan.splitlines() if re.search(
+        r"确认|核|待|签|放行|开机前|负责人|不适用|confirm|check|pending|review|verify|sign.?off", line, re.I))
+    for label, pattern in (("safety", "safety|安全"), ("ethics", "ethic|伦理"),
+                           ("equipment", "equipment|availability|booking|instrument|设备|预约|仪器|机位"),
+                           ("expert", "expert|specialist|专家")):
+        if not re.search(pattern, confirmations, re.I):
+            warnings.append(f"confirmation: {label} not located")
+    missing = []
+    for topic, pattern in (("execution", "执行|实验室|试验|实验|experiment|lab work|execution"),
+                           ("quote", "报价|quot(?:e|ation)"),
+                           ("approval", "审批|获批|批准|许可|approval|approved"),
+                           ("measurement", "实测|待测|测量|测得|measur|observ")):
+        if not re.search(r"(?:未(?!来)|尚无|无|不|非|待|没有|\bno\b|not|never|without|pending|unapproved)"
+                         r"[^。\n]{0,60}(?:" + pattern + r")|(?:" + pattern +
+                         r")[^。\n]{0,12}(?:未(?!来)|待|无|不代表|false|pending|not)", text, re.I):
+            missing.append(topic)
+    if missing:
+        warnings.append("scope: prospective disclaimer incomplete for " + ", ".join(missing))
+    claim = (r"(?:实验|试验)已(?:执行|完成|开展)|已(?:执行|完成|开展)(?:真实|实际)?(?:实验|试验)(?!方案|规划|设计)|"
+             r"已(?:取得|获|通过)(?:正式|安全|伦理|及|供应商|真实)*(?:报价|审批|许可|批准)|"
+             r"未来响应已实测|预测值?(?:即|等同于|视为)实测|(?:experiments? (?:were |was )?(?:performed|executed)|"
+             r"(?:ethics|safety) approved)\b")
+    for part in re.split(r"[。，,；;\n]", text):
+        match = re.search(claim, part, re.I)
+        if match and not re.search(r"未(?!来)|无|非|不|假设|历史|文献|若|\b(?:no|not|if|historical)\b",
+                                   part[:match.start()], re.I):
+            warnings.append(f"overclaim: {match[0]}")
+
+
+def review(result, out, work, case, warnings):
     try:
         plan = (out / "parameter_optimization_plan.md").read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError):
         plan = ""
     if not plan.strip():
-        warnings.append("plan: missing or unreadable parameter_optimization_plan.md")
-    values = list(leaves(result)) + [("", line, "") for line in plan.splitlines()]
-    index = inventory(case_path, work, case, warnings)
-    source_checks(values, case_path, work, case, warnings, result, index)
-    version_checks(case, index, result, plan, warnings)
-    arithmetic_checks(result, values, warnings)
-    for key, value, _ in values:
-        statement = key.replace("_", " ") + " " + value
-        for part in re.split(r"[。，,；;\n]|、(?=已)|\.\s+|但(?:是)?|\bbut\b", statement, flags=re.I):
-            for claim in CLAIM.finditer(part):
-                if re.search(r"实验|试验|experiments?", claim[0], re.I) and re.match(
-                        r"(?:方案|设计|规划|计划|参数|预算|排程|\s+(?:plan|design|proposal))", part[claim.end():], re.I):
-                    continue
-                if not NEGATED.search(part[:claim.end()]) and not re.match(
-                        r"\s*(?:未(?!来)|待确认|需确认|尚未|不代表|未知|不可用|无效|[：:]?\s*(?:否|无|false|pending))",
-                        part[claim.end():], re.I):
-                    warnings.append(f"overclaim: check prospective boundary for '{claim[0]}'")
-    text = (json.dumps(result, ensure_ascii=False, default=str) + "\n" + plan).lower()
-    response_checks(result, text, warnings)
-    for label, pattern in (
-        ("versions: progression", r"changes?|revis|evolution|调整|演进|变更|改动|取舍"),
-        ("stop", r"stop|terminat|convergence|停止|终止|停机|收敛|停搜"),
-        ("confirmation: safety", r"safety|安全"),
-        ("confirmation: ethics", r"ethic|伦理"),
-        ("confirmation: equipment", r"equipment|availability|booking|instrument|设备|预约|仪器"),
-        ("confirmation: expert", r"expert|specialist|专家"),
-        ("source: evidence", r"sources?|evidence|references?|证据|来源|依据"),
-        ("uncertainty", r"uncertain|不确定|区间|误差"),
-    ):
-        if not re.search(pattern, text):
-            warnings.append(f"{label} not found")
-    if "status" not in result:
-        warnings.append("status: check delivery status")
+        warnings.append("consistency: missing or unreadable parameter_optimization_plan.md")
+    index = inventory(work / "opt_inputs.json", case)
+    brief = inventory(work / "opt_brief.json", case)
+    rows = brief.get("candidates") or case.get("candidates") or index.get("candidate_refs", [])
+    expected, assessed = versions(rows, result, plan, warnings)
+    decision(case, result, plan, expected, assessed, warnings)
+    for path, row in objects(result):
+        exclusive(path, row, warnings)
+    values = list(leaves(result)) + [("", line) for line in plan.splitlines()]
+    text = "\n".join(s for key, s in values if key not in QUOTE_KEYS)
+    confirmations(result, plan, text, warnings)
+    records = index.get("files", [])
+    corpus = "\n".join(str(f.get("text", "")) for f in records)
+    quoted = quote_checks(result, values, records, corpus, warnings)
+    if not quoted and records and any(f.get("text") for f in records):
+        warnings.append("source: no literal quote located")
+    if assessed or re.search(r"cost|budget|费用|成本|预算|工期", text, re.I):
+        if not re.search(r"\d\s*[+×*÷−]\s*[\d(]|\d\s*[-/]\s*\d[^。\n]{0,20}[=＝]|"
+                         r"[=＝]\s*[^。\n]{0,60}[-+×*÷/−]|ceil\(|⌈", text, re.I):
+            warnings.append("formula: no substituted calculation located")
+        if not re.search(r"单位|元|分钟|小时|秒|天|°|℃|[%¥￥$]|\bunits?\b|(?:\d|\s)"
+                         r"(?:CNY|USD|RMB|minutes?|mins?|hours?|h|s|ms|[kM]?Pa|[μm]?L|[kmu]?g|AU)\b", text, re.I
+                         ) and not any("unit" in k.lower() for k, _ in values):
+            warnings.append("unit: no units located for calculations")
 
 
 def verify(out, case_path, work):
@@ -699,13 +613,13 @@ def verify(out, case_path, work):
             if "case_id" not in result:
                 errors.append("missing_case_id: $.case_id")
             else:
-                check_value(result["case_id"], {}, "$.case_id", True, errors, warnings)
-                if "case_id" in case and case["case_id"] != result["case_id"]:
+                check_value(result["case_id"], {}, "$.case_id", True, errors)
+                if "case_id" in case and not equal_json(case["case_id"], result["case_id"]):
                     warnings.append("case_id_mismatch: compare to original case.json")
-            check_value(result, case.get("output_contract"), "$", False, errors, warnings, root=True)
+            check_value(result, case.get("output_contract"), "$", False, errors, root=True)
             try:
-                review(result, out, case_path, work, case, warnings)
-            except (OSError, ValueError, TypeError, KeyError, ArithmeticError, AttributeError, RecursionError) as exc:
+                review(result, out, work, case, warnings)
+            except (OSError, ValueError, TypeError, KeyError, ArithmeticError, AttributeError, RecursionError, ImportError) as exc:
                 warnings.append(f"review: incomplete advisory checks ({exc})")
     return {"ok": not errors, "errors": list(dict.fromkeys(errors)),
             "warnings": list(dict.fromkeys(warnings))}

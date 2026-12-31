@@ -11,6 +11,14 @@ from bisect import bisect_right
 from decimal import Decimal
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stat_check
+
+HIGH = "high_priority_discrepancy"
+REVIEW = "verify_in_context"
+
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -255,8 +263,8 @@ _TRANS = str.maketrans("，；：％（）［］＝＜＞−–—‐‑﹣～�
 _NUM = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[Ee][+-]?\d{1,3}|[ \t]*[×x*][ \t]*10\^?[+-]?\d{1,3})?"
 _COUNT = r"(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?!\d|\.\d)"
 _CI = r"(?:C\.?I\.?|confidence\s+intervals?|置信区间)(?![a-z])"
-_RATIO = r"(?:a?OR|a?HR|a?RR|IRR|odds ratio|hazard ratio|risk ratio|relative risk|比值比|风险比|优势比)"
-_DIFF = r"(?:r|β|beta|[Δδ]|S?MD|RD|estimate|coefficient|effect(?: size)?|(?:mean |risk )?difference|均值差|差值|回归系数)"
+_RATIO = r"(?:a?OR|a?HR|a?RR|IRR|odds ratio|hazard ratio|risk ratio|relative risk|比值比|风险比|优势比|相对危险度)"
+_DIFF = r"(?:r|β|beta|[Δδ]|S?MD|RD|estimate|coefficient|effect(?: size)?|(?:mean |risk )?difference|均数差|均值差|差值|效应量|回归系数)"
 _TEST = r"(?:t|f|z|[χx]\s*(?:\^?2|²)|chi[- ]?(?:squared?|\^?2)|卡方)"
 _STATS = (
     ("p", rf"(?<![a-z])p(?:[- ]?value|[-_]?adj(?:usted)?|值)?\s*(?P<op><=|>=|[<>=≤≥])\s*(?P<value>{_NUM})"),
@@ -273,12 +281,14 @@ _STATS = (
 _STATS = [(k, re.compile(p, re.I)) for k, p in _STATS]
 _LINK = re.compile(r"[\s,;:()\[\]|=]*(?:(?:two[- ]?(?:tailed|sided)|双侧|双尾)[\s,;:()\[\]|=]*)?", re.I)
 _SIZE = rf"(?:\s*[:=(为])?(?:\s*n\s*[:=])?\s*({_COUNT})"
-_TOTAL = re.compile(r"(?:\b(?:total(?: sample size)?|overall|enrolled|randomized)|总(?:体|计|样本量|人数)|合计|共(?:纳入|入组|招募)?)"
+_TOTAL = re.compile(r"(?:\b(?:total(?: sample size)?|overall|enrolled|randomi[sz]ed)|总(?:体|计|样本量|人数)|合计|(?:共|共计)?(?:纳入|入组|招募)|共)"
                     + _SIZE, re.I)
 _ARM = re.compile(r"(?:\b(?:arm|group)\s*[a-z0-9]+\b|\b(?:intervention|control|treatment|placebo)|(?<![a-z])n_?\d+|"
                   r"(?<![a-z])(?-i:[A-D])(?![a-z])|[\u4e00-\u9fffA-Za-z0-9]{1,6}组)" + _SIZE + r"(?!\s*%)", re.I)
+_IN_ARM = re.compile(rf"(?<![\d./])({_COUNT})\s+(?:participants? |patients? )?in (?:the )?"
+                     r"(?:(?:group|arm) [a-z0-9]+|intervention|control|treatment|placebo)\b", re.I)
 _OTHER_TEST = re.compile(r"(?:one|1)[- ]?(tailed|sided)|adjusted p|p[-_]?adj|for (interaction|trend|heterogeneity)"
-                         r"|单侧|单尾|校正后|交互|异质性|趋势检验", re.I)
+                         r"|单侧|单尾|校正后|交互|异质性|趋势检验|non[- ]?inferior|非劣|equivalence|等效检验", re.I)
 
 # Method terms are search anchors. Co-occurrence alone never establishes a flaw.
 _METHODS = {
@@ -299,14 +309,16 @@ _METHODS = {
 }
 _METHODS = {k: re.compile(v, re.I) for k, v in _METHODS.items()}
 _PLUS_MINUS = re.compile(rf"(?<![\d.])(?P<mean>{_NUM})\s*(?:±|\+/-)\s*(?P<spread>{_NUM})", re.I)
+_DISPERSION = re.compile(rf"(?<![a-z])(?P<label>SD|SEM|标准差|标准误)\s*[:=为]\s*(?P<value>{_NUM})", re.I)
 _BOUNDED = re.compile(r"\bage\b|duration|length of stay|concentration|\bBMI\b|weight|non[- ]?negative|"
                       r"年龄|时长|住院天数|浓度|体重|非负|bounded|skewed|偏态|有界", re.I)
 _NONRAW_PERCENT = re.compile(r"(?<!un)weighted|standardized rate|multiple responses?|(?<!未)加权|标化率|多选", re.I)
 
 _FLOW_WORDS = {
+    "total": r"(?:total\s+)?(?-i:N)\s*(?=[:=])|总样本量|总人数",
     "randomized": r"randomi[sz]ed|随机(?:分组|分配|入组)",
     "enrolled": r"enrolled|recruited|入组|纳入",
-    "analyzed": r"analy[sz]ed|included in (?:the )?analysis|纳入分析|完成分析|最终分析|分析集",
+    "analyzed": r"analy[sz]ed|included in (?:the )?analysis|(?:最终)?纳入分析|完成分析|最终分析|分析集",
     "lost": r"lost(?: to follow[- ]?up)?|drop[- ]?outs?|dropped out|withdr(?:ew|awn|awals?)|失访|脱落|退出",
     "excluded": r"excluded|exclusions?|剔除|排除",
 }
@@ -332,12 +344,15 @@ def flow_rows(s, span):
     for a, b, key, value in stages + [(len(s), len(s), None, None)]:
         if a < last:
             continue
-        if segment and (not key or key in segment or key in {"enrolled", "randomized"} or
+        if segment and (not key or key in segment or key in {"enrolled", "randomized", "total"} or
                         a-last > 100 or s[last:a].count("\n") > 1 or
-                        re.search(r"(?:group|arm) [A-Z]|\w组[: ]", s[last:a], re.I)):
-            if "analyzed" in segment and ("randomized" in segment or "enrolled" in segment):
-                start = "randomized" if "randomized" in segment else "enrolled"
+                        (re.search(r"(?:group|arm) [A-Z]|\w组[: ]", s[last:a], re.I)
+                         and not (len(segment) == 1 and len(_ARM.findall(s[last:a])) >= 2))):
+            start = next((k for k in ("randomized", "enrolled", "total") if k in segment), None)
+            if "analyzed" in segment and start:
                 yield dict(kind="attrition", **span(first, last), stages=segment, baseline=start,
+                           retained=bool(re.search(r"\bITT\b|intention.to.treat|imput|插补|意向",
+                                                   s[s.rfind("\n", 0, first)+1:last+60].split("。")[0], re.I)),
                            hint="逐组查互斥流失、排除时间与分析集。ITT 或插补可能保留失访者。")
             segment = {}
         if not key:
@@ -369,7 +384,7 @@ def df_review(x, row):
         n = sum(parts) if len(ns) == 2 else parts[0] if sum(parts[1:]) == parts[0] else None
     k_hit = re.search(r"(?<![a-z])k\s*=\s*(\d{1,3})|(\d{1,3})\s*(?:groups?|arms?|组)", row, re.I)
     k = int(k_hit[1] or k_hit[2]) if k_hit else None
-    expected, explicit = [], False
+    expected, explicit, formula = [], False, ""
     if label == "t":
         paired = bool(re.search(r"(?<![a-z])paired|one[- ]sample|(?<!非)配对|单样本", row, re.I))
         pooled = bool(re.search(r"pooled|(?<!un)equal[- ]variance|Student'?s?|(?<!不)等方差", row, re.I))
@@ -378,20 +393,24 @@ def df_review(x, row):
         if n and n > 2 and len(dfs) == 1 and dfs[0] == int(dfs[0]):
             expected = [[n-1]] if paired else [[n-2]] if pooled or independent else [[n-1], [n-2]]
             explicit = paired or pooled
+            formula = " 或 ".join(f"{n}−{n-v}={v}" for v, in expected)
     elif label == "f":
         x["hint"] = "普通独立单因素 ANOVA 才用 df=(k−1,N−k)，查组数、协变量与重复测量校正。"
         if k and n and n > k > 1 and len(dfs) == 2 and not _METHODS["paired"].search(row):
             expected = [[k-1, n-k]]
             explicit = bool(re.search(r"one[- ]way|单因素", row, re.I))
+            formula = f"({k}−1, {n}−{k})=({k-1}, {n-k})"
     elif label != "z":
         x["hint"] = "独立性检验按 (行数−1)×(列数−1)，拟合优度另扣估计参数数；不能只用 N 推算。"
         dims = re.search(r"(?<![\d.])(\d{1,3})\s*[×x*]\s*(\d{1,3})(?![\d.])", row, re.I)
         if dims and min(map(int, dims.groups())) >= 2:
             expected, explicit = [[(int(dims[1])-1)*(int(dims[2])-1)]], True
+            formula = f"({dims[1]}−1)×({dims[2]}−1)={expected[0][0]}"
         elif k and k > 1 and re.search(r"binary|dichotom|二分|二元", row, re.I):
             expected = [[k-1]]
+            formula = f"({k}−1)×(2−1)={k-1}"
     if expected:
-        x.update(expected_df=expected, df_matches=dfs in expected, explicit_design=explicit)
+        x.update(expected_df=expected, df_matches=dfs in expected, explicit_design=explicit, formula="df="+formula)
 
 
 def scan_page(text):
@@ -426,11 +445,18 @@ def scan_page(text):
     # A local expression, never a global zip of all estimates, intervals and tests.
     items.sort(key=lambda x: x["a"])
     for i, item in enumerate(items):
-        if item["kind"] == "statistic" and "df" in item:
+        if item["kind"] == "statistic" and re.fullmatch(_TEST, item["label"], re.I):
             start, end = context(item)
-            df_review(item, s[start:end])
-            if item.get("expected_df"):
-                item["relation"] = span(start, end)
+            row = s[start:end]
+            if "df" not in item:
+                df = re.match(r"[\s,;(]*?(?:d\.?f\.?|自由度)\s*[=:为]?\s*(\d+(?:\.\d+)?)",
+                              s[item["b"]:end], re.I)
+                if df:
+                    item["df"] = df[1]
+            if "df" in item:
+                df_review(item, row)
+                if item.get("expected_df"):
+                    item["relation"] = span(start, end)
         if item["kind"] not in ("percent", "ci"):
             continue
         def neighbor(j, step, kind):
@@ -442,7 +468,7 @@ def scan_page(text):
 
         if item["kind"] == "percent":
             parts = [x for x in (neighbor(i, -1, "fraction"), neighbor(i, 1, "fraction")) if x]
-            parts = [x for x in parts if re.fullmatch(r"[\s=:(\[]*",
+            parts = [x for x in parts if re.fullmatch(r"[\s=,:(\[]*",
                      s[min(x["b"], item["b"]):max(x["a"], item["a"])])]
             if len(parts) == 1:
                 item.update(k=parts[0]["k"], n=parts[0]["n"])
@@ -471,6 +497,8 @@ def scan_page(text):
                 around = around.split("\n")[0]
             if len(tests) == 1 and not _OTHER_TEST.search(around):
                 item.update(p_op=tests[0]["op"], p=tests[0]["value"])
+            if re.search(r"bootstrap|profile likelihood|percentile|自助法|轮廓似然|百分位", around, re.I):
+                item["non_wald"] = True
 
     for item in items:
         del item["a"], item["b"]
@@ -478,11 +506,21 @@ def scan_page(text):
     for kind, pattern in _METHODS.items():
         for m in pattern.finditer(s):
             items.append(dict(kind=kind, **span(*m.span())))
+    for m in _DISPERSION.finditer(s):
+        # In "mean ± SD: −5 ± 3" the signed number is the mean.
+        if (_number(m["value"]) < 0 and not re.search(r"(?:±|\+/-)\s*$", s[max(0, m.start()-16):m.start()])
+                and not re.match(r"\s*(?:±|\+/-)", s[m.end():m.end()+16])):
+            items.append(dict(kind="dispersion", **span(*m.span()), **m.groupdict(),
+                              code="negative_spread", priority=HIGH,
+                              reason="SD 或 SEM 不能为负。核对负号、错位及原始输出。"))
     for m in _PLUS_MINUS.finditer(s):
         start, end = context(dict(a=m.start(), b=m.end()))
         row = s[start:end]
         hit = dict(kind="mean_spread", **span(*m.span()), **m.groupdict(),
                    hint="先查 ± 的定义、分布和边界，不能据此推定正态性。")
+        if _number(m["spread"]) < 0 and (_METHODS["sd"].search(row) or _METHODS["sem"].search(row)):
+            hit.update(relation=span(start, end), code="negative_spread", priority=REVIEW,
+                       reason="± 后为负数，核实符号、列位与离散量定义。")
         if (_METHODS["sd"].search(row) and not _METHODS["sem"].search(row)
                 and _BOUNDED.search(row) and _number(m["spread"]) >= 0):
             hit.update(relation=span(start, end), lower_2sd=str(_number(m["mean"])-2*_number(m["spread"])))
@@ -490,9 +528,13 @@ def scan_page(text):
                 hit["hint"] = "文中提及偏态。核对是否同一变量，查分位数、目标参数、变换和稳健性分析。"
         items.append(hit)
 
-    # A total plus at least two labeled arms on one line. Ignore attrition/overlap.
+    # A total plus at least two labeled arms. Bound the arm list before later losses.
     for row in re.finditer(r"[^\n。]+", s):
-        v = row[0]
+        if "±" in row[0] or "+/-" in row[0]:
+            pair = _inline_means(row[0], span(*row.span()))
+            if pair:
+                items.append(pair)
+        v = re.split(r"\blost\b|miss|withdraw|excluded|失访|缺失|剔除|排除", row[0], maxsplit=1, flags=re.I)[0]
         equation = _EQUATION.search(v)
         if equation and (equation[1] or equation[3]):
             a, b = row.start()+equation.start(), row.start()+equation.end()
@@ -501,11 +543,13 @@ def scan_page(text):
             continue
         totals = list(_TOTAL.finditer(v))
         if not totals:
-            totals = list(re.finditer(rf"^\s*n\s*[=:]\s*({_COUNT})", v, re.I))
-        if len(totals) != 1 or re.search(r"lost|miss|withdraw|excluded|overlap|失访|缺失|剔除|重叠", v, re.I):
+            totals = list(re.finditer(rf"(?:^\s*n|(?<![a-z])N)\s*[=:]\s*({_COUNT})", v))
+        if len(totals) != 1 or re.search(r"overlap|重叠", v, re.I):
             continue
         total = totals[0]
         arms = [x for x in _ARM.finditer(v) if x.end() <= total.start() or x.start() >= total.end()]
+        if not arms:
+            arms = [x for x in _IN_ARM.finditer(v) if x.start() >= total.end()]
         if len(arms) >= 2:
             a = row.start() + min(total.start(), arms[0].start())
             b = row.start() + max(total.end(), arms[-1].end())
@@ -518,94 +562,109 @@ def _number(x):
     return Decimal(re.sub(r"\s*[×x*]\s*10\^?", "e", x.replace(",", ""), flags=re.I))
 
 
-def ci_geometry(x, lo, point, hi):
-    """Are symmetric Wald limits possible after rounding? Other CIs can be asymmetric."""
-    def bounds(v):
-        half = Decimal(".5").scaleb(v.as_tuple().exponent)
-        return v-half, v+half
-    x["contains_null"] = lo <= x["null"] <= hi
-    (a, b), (c, d), (e, f) = map(bounds, (lo, point, hi))
-    if x["null"]:
-        if min(lo, point, hi) <= 0:
-            x["hint"] = "比率在对数尺度须为正；核实零值舍入和区间类型。"
-            return
-        symmetric = a*e <= d*d and b*f >= c*c
-    else:
-        symmetric = a+e <= 2*d and b+f >= 2*c
-    x["symmetric_at_precision"] = symmetric
-    if not symmetric:
-        x["hint"] = "按显示精度不对称，先查尺度、舍入及区间算法。轮廓似然或 bootstrap 等可不对称。"
+def screen_ci(x, flag):
+    """Use CI inversion for the decision. A Wald calculation is only a conditional estimate."""
+    lo, hi = _number(x["low"]), _number(x["high"])
+    if lo > hi:
+        flag("ci_reversed", f"区间下限 {lo} 大于上限 {hi}，核对原表顺序和正负号。")
+        return
+    if "estimate" not in x:
+        return
+    point, null = _number(x["estimate"]), x["null"]
+    x["contains_null"] = lo <= null <= hi
+    x["formula"] = (f"L×U={lo}×{hi}={lo*hi} vs {point}²={point**2}" if null else
+                    f"(L+U)/2=({lo}+{hi})/2={(lo+hi)/2} vs {point}")
+    if not lo <= point <= hi:
+        flag("estimate_outside_ci", f"估计 {point} 在 [{lo}, {hi}] 外，复核尺度、区间构造及模型。",
+             REVIEW if x.get("non_wald") else HIGH)
+    if null and min(lo, point, hi) <= 0:
+        flag("ratio_scale", "比率对数化须为正，检查是否已取对数、舍入为零或列错位。", REVIEW)
+        return
+    level = _number(x.get("level", "0"))
+    try:
+        # An unlabeled interval permits checking the midpoint only.
+        r = stat_check.ci(point, lo, hi, ratio=bool(null), level=level/100 if level else ".95")
+        x["symmetric_at_precision"] = r["symmetric"]
+        if level and r["symmetric"] and not x.get("non_wald"):
+            x["if_wald"] = {k: r[k] for k in ("se", "z", "p", "formula", "warning") if k in r}
+    except (ArithmeticError, ValueError) as exc:
+        x["hint"] = str(exc)
+    if "p" in x and 0 < level < 100:
+        p, op, alpha = _number(x["p"]), x["p_op"], 1-level/100
+        if 0 <= p <= 1:
+            conflict = stat_check._conflict((op, p), alpha, x["contains_null"], null in (lo, hi))
+            x["conflict"] = conflict
+            if conflict:
+                flag("p_ci_conflict", f"{level}% CI [{lo}, {hi}] 对零效应 {null} 的判断与 p{op}{p} "
+                     f"在 α={alpha} 下不符。须同对比、同调整且双侧检验与区间互为反演，核对舍入。",
+                     REVIEW if x.get("non_wald") or level != 95 else HIGH)
+                return
+    if (x.get("symmetric_at_precision") is False and lo <= point <= hi
+            and not x.get("non_wald") and null not in (lo, hi)):
+        flag("ci_asymmetry", "按显示精度不对称，核对尺度与算法。轮廓似然或 bootstrap 区间可不对称。", REVIEW)
 
 
 def check_signals(signals):
-    """Recompute screening flags only. The reviewer must confirm comparability."""
-    warnings = []
+    """Attach calculations to evidence, surface only discrepancies or contextual checks."""
+    checks = []
     for x in signals:
-        def flag(code, reason, confidence="high"):
+        def flag(code, reason, priority=HIGH):
             loc = x.get("relation", x)
-            finding = dict(code=code, reason=reason, confidence=confidence,
+            finding = dict(code=code, reason=reason, priority=priority,
                            source=x.get("source"), page=x.get("page"),
                            line=loc["line"], end_line=loc["end_line"], raw=loc["raw"])
-            if "related" in x:
-                finding["related"] = x["related"]
+            for field in ("related", "formula", "metric", "strata", "if_wald"):
+                if field in x:
+                    finding[field] = x[field]
             if "column" in loc:
                 finding["column"] = loc["column"]
-            warnings.append(finding)
+            if x.get("priority") != HIGH:
+                x["priority"] = priority
+            checks.append(finding)
 
-        if "code" in x:
-            flag(x["code"], x["reason"], x["confidence"])
+        if "code" in x and x["kind"] != "method_review":
+            flag(x["code"], x["reason"], x["priority"])
         if x.get("df_matches") is False:
-            flag("df_mismatch", f"报告 df={x['df']}，候选自由度 {x['expected_df']}。{x['hint']}",
-                 "high" if x["explicit_design"] else "review")
-        if x["kind"] == "mean_spread" and _number(x.get("lower_2sd", "0")) < 0:
-            flag("bounded_spread", f"均值−2SD={x['lower_2sd']}。若为非负量，查偏态、分位数和模型残差；"
-                 "此下界不是观测值，不能据此判错。", "review")
+            flag("df_mismatch", f"报告 df={x['df']}。{x['hint']}", HIGH if x["explicit_design"] else REVIEW)
+        if "lower_2sd" in x:
+            x["formula"] = f"{x['mean']}−2×{x['spread']}={x['lower_2sd']}"
+            if _number(x["lower_2sd"]) < 0:
+                flag("bounded_spread", "若为非负量，查偏态、分位数和模型残差。此下界不是观测值。", REVIEW)
         if x["kind"] == "attrition":
             stages = x["stages"]
-            base = _number(stages[x["baseline"]])
-            losses = _number(stages.get("lost", "0")) + _number(stages.get("excluded", "0"))
-            actual = _number(stages["analyzed"])
-            x.update(expected_analyzed=str(base-losses))
-            if actual > base or (("lost" in stages or "excluded" in stages) and base-losses != actual):
-                flag("attrition_mismatch", f"{base}−{losses}={base-losses}，报告分析 {actual}。{x['hint']}",
-                     "review" if len(stages) > 3 or re.search(r"ITT|imput|插补|意向", x["raw"], re.I) else "high")
+            base, actual = _number(stages[x["baseline"]]), _number(stages["analyzed"])
+            lost, excluded = (_number(stages.get(k, "0")) for k in ("lost", "excluded"))
+            expected = base-lost-excluded
+            x.update(expected_analyzed=str(expected), formula=f"{base}−{lost}−{excluded}={expected} vs {actual}")
+            if actual > base or (("lost" in stages or "excluded" in stages) and expected != actual):
+                flag("attrition_mismatch", x["hint"],
+                     REVIEW if x["retained"] or len(stages) > 3 or x["baseline"] == "total" else HIGH)
         if x["kind"] == "p" and not (0 <= _number(x["value"]) <= 1):
             flag("p_out_of_range", "p 超出 [0,1]，复核指数、列对齐及原始输出。")
+        if (x["kind"] == "statistic" and "df" in x and "value" in x and
+                re.fullmatch(_TEST, x["label"], re.I) and x["label"].lower() not in {"t", "z"}
+                and _number(x["value"]) < 0):
+            flag("negative_statistic", "常规 F 或 χ² 统计量不能为负，核对原符号与列位。")
         if x["kind"] == "percent" and "k" in x:
             k, n, value = map(_number, (x["k"], x["n"], x["value"]))
             tol = Decimal("0.5").scaleb(value.as_tuple().exponent)
-            x["computed_percent"] = str(100*k/n) if n else None
+            pct = str(100*k/n) if n else None
+            x.update(computed_percent=pct, formula=f"100×{k}/{n}={pct}% vs {value}% (±{tol})"
+                     if n else f"{k}/0 未定义")
             if n == 0 or k > n or abs(100*k-value*n) > n*tol:
-                reason = (f"核对分母和加权口径。{k}/{n} 换算为 {x['computed_percent']}%，报告 {value}%。"
-                          if n else "分母为零，核对原表缺失标记、列位和分母。")
-                flag("percent_mismatch", reason, "review" if x.get("nonraw_context") else "high")
+                flag("percent_mismatch", "核对未加权个体分母、事件是否重复及表头列位。",
+                     REVIEW if x.get("nonraw_context") else HIGH)
         if x["kind"] == "sample_total":
             total = _number(x["total"])
             subtotal = sum(map(_number, x["arms"]))
+            x.update(arm_sum=str(subtotal), formula=f"{'+'.join(x['arms'])}={subtotal} vs {total}")
             if subtotal != total:
-                flag("sample_sum_mismatch", f"分组合计 {subtotal}，总体 {total}。复核各组互斥、穷尽且同一分析集。")
-        if x["kind"] != "ci" or "low" not in x:
-            continue
-        lo, hi = _number(x["low"]), _number(x["high"])
-        if lo > hi:
-            flag("ci_reversed", f"区间下限 {lo} 大于上限 {hi}，核对原表顺序和正负号。")
-            continue
-        if "estimate" not in x:
-            continue
-        point, null = _number(x["estimate"]), x["null"]
-        ci_geometry(x, lo, point, hi)
-        if not lo <= point <= hi:
-            flag("estimate_outside_ci", f"估计 {point} 在 [{lo}, {hi}] 外，复核尺度、区间构造及模型。")
-        if "p" not in x or _number(x.get("level", "0")) != 95 or null in (lo, hi):
-            continue
-        p, op, alpha = _number(x["p"]), x["p_op"], Decimal(".05")
-        if not 0 <= p <= 1 or (op == "=" and abs(p-alpha) <= Decimal(".5").scaleb(p.as_tuple().exponent)):
-            continue
-        sig = (op in ("=", "<", "≤", "<=") and p < alpha) or (op == "<" and p == alpha)
-        nonsig = (op in ("=", ">", "≥", ">=") and p > alpha) or (op == ">" and p == alpha)
-        if (sig and lo < null < hi) or (nonsig and not lo < null < hi):
-            flag("p_ci_conflict", f"若同模型、同调整且双侧检验与区间互为反演，p{op}{p} 与 95% CI [{lo}, {hi}] 对零假设值 {null} 的判断不符。核对舍入。")
-    return warnings
+                flag("sample_sum_mismatch", "复核各组是否互斥、穷尽且同一分析集。")
+        if x["kind"] == "ci" and "low" in x:
+            screen_ci(x, flag)
+        if "formula" in x or x["kind"] == "ci" and "low" in x:
+            x.setdefault("priority", REVIEW)
+    return sorted(checks, key=lambda c: c["priority"] != HIGH)
 
 
 def method_reviews(hits):
@@ -639,13 +698,13 @@ def method_reviews(hits):
         related = [{k: first[key][k] for k in ("raw", "source", "page", "line", "end_line")}
                    for key in others if key in first]
         yield dict(first[topic], kind="method_review", code=code, reason=reason,
-                   related=related, confidence="review")
+                   related=related, priority=REVIEW)
 
 
 # Delimited count tables only. Never infer column boundaries from PDF word order.
 _TAB_TOTAL = re.compile(r"(?:total(?: n)?|overall|all|合计|总计|总数|总体|全部)(?:\s*\(.*\))?", re.I)
 _TAB_NUM = re.compile(
-    r"(?<![\d./])(?:(?P<rate>\d{1,3}(?:\.\d{1,12})?)\s*%|(?P<estimate>[+-]?\d{1,10}\.\d{1,12})|(?P<k>\d{1,10})"
+    r"(?<![\d./])(?:(?P<rate>\d{1,3}(?:\.\d{1,12})?)\s*%|(?P<estimate>[+-]?\d{0,10}\.\d{1,12}|[+-]\d{1,10})|(?P<k>\d{1,10})"
     r"(?:\s*/\s*(?P<n>\d{1,10}))?(?:\s*\(\s*(?P<pct>\d{1,3}(?:\.\d{1,12})?)\s*%?\s*\))?)"
     r"(?!\d|\.\d|/|,\d{3}\b)")
 _TAB_CONTEXT = re.compile(
@@ -680,6 +739,89 @@ def _table_rows(page, source):
             rows.append((loc, [v.strip().translate(_TRANS) for v in cells]))
 
 
+def _mean_pair(loc, groups, reported=None, pooled=False):
+    """Conditional on independent groups. Test compatibility over rounding intervals."""
+    try:
+        n, m, s, k, u, v = (x for group in groups for x in group)
+        a, b = int(n), int(k)
+        r = stat_check.ttest(a, m, s, b, u, v, pooled=pooled)
+        formula = (f"{r['method']}: n=({a},{b}), SD=({s},{v}), SE={r['se']:.7g}, "
+                   f"t=({m}−{u})/{r['se']:.7g}={r['t']:.7g}, df={r['df']:.7g}, p={r['p']:.7g}")
+        x = dict(loc, kind="mean_pair", formula=formula, calculated=r, priority=REVIEW,
+                 hint="只在两独立组、样本 SD、未调整均值差对零的双侧检验下适用。须核对组序与方差假设。")
+        if reported is not None:
+            d, e, f, g, h = map(Decimal, (m, s, u, v, reported))
+            dm, ds, du, dv, dt = map(stat_check._half_unit, (d, e, f, g, h))
+            # Bound |t| conservatively. Reversing the group order changes only its sign.
+            def se(s1, s2):
+                return stat_check.ttest(a, 0, s1, b, 0, s2, pooled=pooled)["se"]
+            lo = float(max(0, abs(d-f)-dm-du))/se(e+ds, g+dv)
+            hi = float(abs(d-f)+dm+du)/se(max(0, e-ds), max(0, g-dv))
+            if float(abs(h)+dt) < lo-1e-10 or float(abs(h)-dt) > hi+1e-10:
+                x.update(code="mean_t_mismatch", reason=f"舍入后 |t| 候选范围 [{lo:.5g}, {hi:.5g}]，"
+                         f"报告 t={h}。"+x["hint"])
+        return x
+    except (ArithmeticError, ValueError):
+        return None
+
+
+def _inline_means(row, loc):
+    if not _METHODS["sd"].search(row) or any(_METHODS[k].search(row) for k in ("sem", "paired")):
+        return
+    ns = re.findall(r"(?<![a-z])n_?\d*\s*[=:]\s*(\d+)\b", row, re.I)
+    pairs = _PLUS_MINUS.findall(row)
+    t = re.search(r"(?<![a-z])t(?:\s*\([\d. ]+\))?\s*=\s*([+-]?\d+(?:\.\d+)?)", row, re.I)
+    if len(ns) == len(pairs) == 2 and t:
+        pooled = bool(re.search(r"pooled|(?<!un)equal[- ]variance|等方差", row, re.I))
+        return _mean_pair(loc, [(n, *p) for n, p in zip(ns, pairs)], t[1], pooled)
+
+
+def _table_statistics(header, rows):
+    """Use named columns only. Preserve the header and every contributing row."""
+    labels = [s.casefold().split("(")[0].strip() for s in header[1]]
+
+    def field(*names):
+        indices = [i for i, name in enumerate(labels) if name in names]
+        return indices[0] if len(indices) == 1 else None
+
+    n, mean, sd = field("n", "人数", "样本量"), field("mean", "均值", "均数"), field("sd", "sample sd", "标准差")
+    if len(rows) == 2 and None not in (n, mean, sd) and labels[0] in {"arm", "group", "组别", "组"}:
+        pair = _mean_pair(rows[0][0], [(c[n], c[mean], c[sd]) for _, c in rows])
+        if pair:
+            pair["related"] = [header[0], rows[1][0]]
+            yield pair
+    effects = [(i, name) for i, name in enumerate(labels) if re.fullmatch(_RATIO+"|"+_DIFF, name, re.I)]
+    intervals = [(i, m[1]) for i, name in enumerate(labels)
+                 if (m := re.fullmatch(r"(\d{2})\s*%\s*"+_CI, name, re.I))]
+    p_col = field("p", "p value", "p-value", "p值")
+    for loc, cells in rows:
+        if len(effects) == len(intervals) == 1:
+            (est, label), (ci, level) = effects[0], intervals[0]
+            bounds = re.fullmatch(rf"[\[(]?\s*({_NUM})\s*(?:,|;|-|~|to|至|到)\s*({_NUM})\s*[\])]?",
+                                  cells[ci], re.I)
+            if bounds and re.fullmatch(_NUM, cells[est]):
+                null = int(bool(re.fullmatch(_RATIO, label, re.I)))
+                hit = dict(loc, kind="ci", level=level, estimate=cells[est], low=bounds[1], high=bounds[2],
+                           null=null, scale="log" if null else "linear", related=[header[0]])
+                if p_col is not None and not _OTHER_TEST.search(header[0]["raw"]+" "+loc["raw"]):
+                    p = re.fullmatch(rf"(?:p\s*)?(<=|>=|[<>=≤≥])?\s*({_NUM})", cells[p_col], re.I)
+                    if p:
+                        hit.update(p_op=p[1] or "=", p=p[2])
+                yield hit
+        for j, cell in enumerate(cells):
+            m = _TAB_NUM.fullmatch(cell)
+            if not (m and m["pct"]):
+                continue
+            # A literal fraction with a % sign is already checked in scan_page.
+            if m["n"] and "%" in cell:
+                continue
+            explicit = re.search(r"(?<![a-z])n\s*=\s*(\d+)\b", header[1][j], re.I)
+            size = m["n"] or (explicit[1] if explicit else cells[n] if n is not None and n != j else "")
+            if size.isdigit() and ("%" in cell or "%" in header[1][j]):
+                yield dict(loc, kind="percent", k=m["k"], n=size, value=m["pct"], related=[header[0]],
+                           nonraw_context=not m["n"] or bool(_NONRAW_PERCENT.search(header[0]["raw"])))
+
+
 def _table_counts(header, rows):
     """Require explicit total labels and only counts in every operand."""
     labels = header[1][1:]
@@ -705,8 +847,25 @@ def _table_counts(header, rows):
                 loc, field = rows[t][0], labels[i]
                 related = [header[0]] + [r[0] for j, r in enumerate(rows) if j != t]
             yield dict(loc, kind="table_sum", axis=axis, field=field, related=related,
-                       code=f"table_{axis}_sum_mismatch", confidence="review",
+                       code=f"table_{axis}_sum_mismatch", priority=REVIEW,
+                       formula=f"{'+'.join(map(str, values))}={sum(values)} vs {reported}",
                        reason=f"核对 {field} 的计数是否互斥且穷尽。各项和 {sum(values)}，标示合计 {reported}，排除多选、分层小计及加权。")
+
+
+_SCALE = {
+    "kg": ("mass", 1000), "g": ("mass", 1), "mg": ("mass", .001), "μg": ("mass", 1e-6),
+    "l": ("volume", 1), "ml": ("volume", .001), "μl": ("volume", 1e-6),
+    "m": ("length", 1), "cm": ("length", .01), "mm": ("length", .001),
+    "s": ("time", 1), "ms": ("time", .001), "min": ("time", 60), "h": ("time", 3600),
+    "g/l": ("mass/volume", 1), "mg/l": ("mass/volume", .001), "mg/dl": ("mass/volume", .01),
+    "g/dl": ("mass/volume", 10), "μg/ml": ("mass/volume", .001), "ng/ml": ("mass/volume", 1e-6),
+    "mmol/l": ("mol/volume", 1), "μmol/l": ("mol/volume", .001),
+    "mmhg": ("pressure", 1), "kpa": ("pressure", 7.50062),
+}
+_UNIT = re.compile(r"(?<![a-z])(?:" + "|".join(sorted(_SCALE, key=len, reverse=True)) +
+                   r")(?![a-z/])", re.I)
+_CAPTION = re.compile(r"^\s*#*\s*(" + LABEL.pattern + r")(?!\d)[.:、\s-]*", re.I)
+_N_LABEL = re.compile(r"(?:total(?: n)?|overall|n|sample size|总样本量|样本量|总人数|总计|合计|共)", re.I)
 
 
 def _metric_key(label, context):
@@ -714,20 +873,55 @@ def _metric_key(label, context):
     strata = tuple(sorted(set(re.sub(r"\s+", "", m[0].casefold()) for m in _TAB_CONTEXT.finditer(context))))
     label = _TAB_CONTEXT.sub("", label).strip().casefold().rstrip(" :：=(为共")
     label = re.sub(r"^(?:(?:abstract|results|摘要|结果)\s*:\s*|the |we |本研究|共)", "", label)
-    label = re.sub(r"(?:\s+(?:occurred in|was|were|in|of)|发生)$", "", label)
-    label = re.sub(r"(?<![a-z])n\s*(?:\(\s*%\s*\))?$", "", label).strip()
-    if _TAB_TOTAL.fullmatch(label) or label in {"sample size", "总样本量", "总人数"}:
+    label = re.sub(r"(?:\s+(?:occurred in|was|were|in|of)|发生)$", "", label).strip()
+    if _N_LABEL.fullmatch(label):
         label = "total"
+    else:
+        label = re.sub(r"(?<![a-z])n\s*(?:\(\s*%\s*\))?$", "", label).strip()
     return (label, strata) if 2 <= len(label) <= 48 and re.search(r"[a-z\u4e00-\u9fff]", label) else None
 
 
+def _metric_value(m, unit):
+    # Retain precision and distinguish percentages from continuous values and counts.
+    point = m["estimate"] or (m["k"] if not (m["n"] or m["pct"]) else None)
+    return m["k"], m["n"], m["rate"] or m["pct"], point, unit
+
+
+def _compare(a, b):
+    k, n, rate, point, unit = a
+    k2, n2, rate2, point2, unit2 = b
+    for field, u, v in (("分母", n, n2), ("分子", k, k2)):
+        if u and v and not (unit or unit2) and int(u) != int(v):
+            return f"{field if n or n2 or rate or rate2 else '计数'} {u} vs {v}"
+    for u, v, suffix in ((rate, rate2, "%"), (point, point2, "")):
+        if not (u and v):
+            continue
+        x, y = Decimal(u), Decimal(v)
+        dx, dy = (Decimal(".5").scaleb(z.as_tuple().exponent) for z in (x, y))
+        if unit and unit2 and unit != unit2 and not suffix:
+            (a_dim, scale), (b_dim, scale2) = _SCALE[unit], _SCALE[unit2]
+            if a_dim != b_dim:
+                return f"单位 {u} {unit} vs {v} {unit2}，不可直接比较"
+            f, g = Decimal(str(scale)), Decimal(str(scale2))
+            if abs(x*f-y*g) > dx*f + dy*g:
+                return f"单位换算 {u}×{f}={x*f} vs {v}×{g}={y*g}"
+        elif abs(x-y) > dx+dy:
+            return f"{u}{suffix} vs {v}{suffix}"
+
+
 def table_signals(documents):
-    """Pair unambiguous equal-label counts across sections or table and prose."""
+    """Compare unambiguous metric values. Captions are separate from body text."""
     hits, records, headers = [], {}, {}
 
-    def remember(key, scope, loc, m):
-        if key and m:
-            value = (m["k"], m["n"], m["rate"] or m["pct"], m["estimate"])
+    def remember(label, context, scope, loc, m, tail=""):
+        # A unit belongs to the value, to its label or to a table column heading.
+        label = label.replace("µ", "μ")
+        unit = _UNIT.match(tail.lstrip().replace("µ", "μ")) or _UNIT.search(label)
+        if not unit and scope[0] == "table":
+            unit = _UNIT.search(context.replace("µ", "μ"))
+        key = _metric_key(_UNIT.sub("", label).rstrip(" ()[]:="), context)
+        if key:
+            value = _metric_value(m, unit[0].casefold() if unit else "")
             records.setdefault(key, {}).setdefault(scope, {})[value] = loc
 
     for doc in documents:
@@ -737,11 +931,12 @@ def table_signals(documents):
             for header, *rows in _table_rows(page, source):
                 tabular.update(r[0]["line"] for r in [header, *rows])
                 hits.extend(_table_counts(header, rows))
+                hits.extend(_table_statistics(header, rows))
                 scope = ("table", source, page["page"], header[0]["line"])
                 headers[scope] = header[0]
                 for loc, cells in rows:
                     for column, cell in zip(header[1][1:], cells[1:]):
-                        m = _TAB_NUM.fullmatch(cell)
+                        m = _TAB_NUM.fullmatch(_UNIT.sub("", cell).strip())
                         if not m:
                             continue
                         if re.fullmatch(r"[A-D]", column):
@@ -751,44 +946,57 @@ def table_signals(documents):
                             label = column
                         elif len(cells) > 2 and not (_TAB_TOTAL.fullmatch(column) or _TAB_CONTEXT.search(column)):
                             continue
-                        remember(_metric_key(label, cells[0] + " " + column), scope, loc, m)
-            section = page.get("start_section", "")
+                        remember(label, cells[0]+" "+column+" "+cell, scope, loc, m)
+            section, caption = page.get("start_section", ""), None
             headings = {s["line"]: s["title"] for s in page.get("sections", [])}
             for i, raw in enumerate(page["text"].split("\n"), 1):
                 section = headings.get(i, section)
-                if i in tabular or not re.search(r"\d", raw):
+                if i in tabular or i in headings or not raw.strip():
+                    caption = None
+                if i in tabular:
                     continue
                 loc = dict(source=source, page=page["page"], line=i, end_line=i, raw=raw)
-                for clause in re.split(r"[;。]|(?<!\d),|,\s+|\.\s+", raw.translate(_TRANS)):
+                line = raw.translate(_TRANS)
+                title = _CAPTION.match(line)
+                if title:
+                    caption = ("caption", source, page["page"], i)
+                    headers[caption] = loc
+                    line = line[title.end():]
+                if not re.search(r"\d", line):
+                    continue
+                scope = caption or ("text", source, section)
+                for clause in re.split(r"[;。]|(?<!\d),|,\s+|\.\s+", line):
                     if len(clause) > 500 or re.search(r"\b(?:vs\.?|versus)\b|相比|分别", clause, re.I):
                         continue
                     for m in _TAB_NUM.finditer(clause):
                         prefix = clause[:m.start()].strip()
                         if not prefix or not (m["n"] or m["pct"] or m["rate"] or
-                                              re.search(r"[:=为]$|总计$|共$|enrolled$|randomized$| was$", prefix, re.I)):
+                                              re.search(r"[:=为]$|总计$|共$|enrolled$|randomized$| was$| were$", prefix, re.I)):
                             continue
-                        remember(_metric_key(prefix, clause), ("text", source, section), loc, m)
+                        remember(prefix, clause, scope, loc, m, clause[m.end():])
 
     for (label, strata), scopes in records.items():
-        # Avoid Cartesian products and mixing multiple competing values in a section.
+        # Values within one section must be unambiguous. Group identical conflicts.
         unique = [(s, *next(iter(v.items()))) for s, v in scopes.items() if len(v) == 1]
         first = next((item for item in unique if item[0][0] == "text"), None)
         if not first or len(unique) < 2:
             continue
-        _, (k, n, p, point), prior = first
-        for scope, (k2, n2, p2, point2), loc in unique:
-            conflict = (k and k2 and int(k) != int(k2)) or (n and n2 and int(n) != int(n2))
-            for left, right in ((p, p2), (point, point2)):
-                if not left or not right:
-                    continue
-                a, b = Decimal(left), Decimal(right)
-                tolerance = sum(Decimal("0.5").scaleb(x.as_tuple().exponent) for x in (a, b))
-                conflict = conflict or abs(a - b) > tolerance
-            if conflict:
-                related = [prior, headers[scope]] if scope in headers else [prior]
-                hits.append(dict(loc, kind="cross_section", metric=label, strata=list(strata),
-                                 related=related, code="cross_section_mismatch", confidence="review",
-                                 reason=f"两处 {label} 数值有别，请核分组、时点、分母及分析集是否相同，回查表头与脚注。"))
+        _, base, prior = first
+        differences = {}
+        for scope, value, loc in unique:
+            diff = _compare(base, value)
+            if not diff:
+                continue
+            if diff not in differences:
+                hit = dict(loc, kind="cross_section", metric=label, strata=list(strata),
+                           related=[prior], code="cross_section_mismatch", priority=REVIEW, formula=diff,
+                           reason=f"核 {label} 的组别、时点、单位、分母和分析集，查表头与脚注。")
+                differences[diff] = hit
+                hits.append(hit)
+            else:
+                differences[diff]["related"].append(loc)
+            if scope in headers and headers[scope] != loc:
+                differences[diff]["related"].append(headers[scope])
     return hits
 
 
@@ -802,7 +1010,7 @@ def collect_signals(documents):
         signals.extend(method_reviews(signals[start:]))
     signals.extend(table_signals(documents))
     checks = [dict(flag, id=f"N{i}") for i, flag in enumerate(check_signals(signals), 1)]
-    return dict(checks=checks, signals=signals)
+    return dict(checks=checks, scope="预复算仅供定位，优先级不代表缺陷或严重度。先核原文与分析口径。", signals=signals)
 
 
 def build_index(root):
@@ -834,6 +1042,7 @@ def build_index(root):
         warnings.append(dict(source="", code="no_documents", detail="未发现独立稿件，请检查输入清单"))
     return dict(case_id=case["case_id"], contract_fields=list(specs), required_fields=required,
                 contract_types={k: spec.get("type") for k, spec in specs.items()},
+                contract_enums={k: spec["enum"] for k, spec in specs.items() if isinstance(spec.get("enum"), list)},
                 status="partial" if warnings else "ok", warnings=warnings,
                 input_sha256=hashes, task_sha256=hashes.get("task.md"),
                 case_sha256=hashes.get("case.json"), output_contract=contract,
@@ -853,7 +1062,7 @@ def main():
         ap.error("请使用独立的工作目录，勿写入交付目录")
     out.mkdir(parents=True, exist_ok=True)
     index = build_index(root)
-    summary = {k: index[k] for k in ("case_id", "contract_fields", "status")}
+    summary = {k: index[k] for k in ("case_id", "contract_fields", "required_fields", "status")}
     summary.update(warnings=index["warnings"][:6], warning_count=len(index["warnings"]))
     docs = index["documents"]
     save(out / "manuscript_index.json", index)
@@ -863,14 +1072,16 @@ def main():
         pages = "".join(f"\n=== {doc['source']} | p{p['page']} ===\n{p['text']}\n"
                         for p in doc["pages"])
         save(out / doc["text_file"], pages)
-        full_text.append(pages)
+        for p in doc["pages"]:
+            full_text.append(f"\n=== {doc['source']} | p{p['page']} ===\n")
+            full_text.extend(f"L{i}\t{line}\n" for i, line in enumerate(p["text"].split("\n"), 1))
     save(out / "manuscript.txt", "".join(full_text))
     stats = collect_signals(docs)
     stats["case_id"] = index["case_id"]
     save(out / "stats_signals.json", stats)
     summary.update(pages={d["source"]: d["page_count"] for d in docs},
                    signals=len(stats["signals"]), checks=len(stats["checks"]),
-                   priority_checks=sum(c["confidence"] == "high" for c in stats["checks"]))
+                   priority_checks=sum(c["priority"] == HIGH for c in stats["checks"]))
     print(json.dumps(summary, ensure_ascii=False))
 
 

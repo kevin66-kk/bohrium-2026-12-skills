@@ -1,5 +1,5 @@
 name: manuscript-methods-audit
-version: "3.0"
+version: "4.0"
 language: zh-CN
 entrypoint: SKILL.md
 mount: /skills/weekly-skill
@@ -23,11 +23,12 @@ runtime:
     seconds: 900
     tokens_per_response: 16384
 statistics:
-  optional: true
+  automatic: "索引器导入同目录 stat_check.py 预复算，保留两个脚本。"
+  optional_cli: true
   dependencies: "Python 3.9+ 标准库，无须另装统计包"
   interface: "命令行输出 JSON，同名 Python 函数返回 dict"
   commands: [percent, flow, ttest, table, ci, power]
-  scope: "未加权比例与流失、独立样本双侧 t、2×2 Pearson/Fisher、双侧 Wald 近似和等大两组计划效能。适用前提见判定矩阵。"
+  scope: "预查比例、分组与流失、CI 与 p、均值和自由度、跨节数值与单位。可选命令另含 2×2 Pearson/Fisher 及等大两组计划效能。适用前提见判定矩阵。"
 diagnostics:
   index: [/app/work/manuscript.txt, /app/work/manuscript_index.json, /app/work/stats_signals.json]
   verification: /app/work/delivery_check.json

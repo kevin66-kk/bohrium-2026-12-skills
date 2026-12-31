@@ -1,20 +1,27 @@
-"""Bounded planning arithmetic. Import functions or pass one JSON object on stdin.
-
-No files, configuration, network, or code execution from data. Decimal values in
-CLI output are strings. Use native, trusted Python callbacks for custom rules.
-"""
+"""audit / search / flip: one JSON object as argument or stdin. Decimal output is text."""
 import argparse
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation, localcontext, Inexact
 from fractions import Fraction
+from functools import wraps
 from itertools import product, combinations, combinations_with_replacement, groupby
 import json
 import math
 import sys
 
 
+def _exact(fn):
+    """Reject silent rounding inside a ledger or search without changing caller state."""
+    @wraps(fn)
+    def run(*args, **kwargs):
+        with localcontext() as ctx:
+            ctx.traps[Inexact] = True
+            return fn(*args, **kwargs)
+    return run
+
+
 def D(x):
-    """Read a finite decimal without converting through a binary float."""
+    """Parse a finite decimal."""
     if isinstance(x, bool):
         raise ValueError("boolean in numeric input")
     n = Decimal(str(x))
@@ -29,15 +36,14 @@ def ceildiv(a, b):
     return math.ceil(Fraction(D(a)) / Fraction(D(b)))
 
 
+@_exact
 def grid(lo, hi, step):
-    """Inclusive bounds. Never round an off-grid upper endpoint onto the grid."""
+    """Include the upper bound only if on-grid."""
     lo, hi, step = map(D, (lo, hi, step))
     if step <= 0:
         raise ValueError("step must be positive")
     last = (Fraction(hi) - Fraction(lo)) // Fraction(step)
-    with localcontext() as ctx:
-        ctx.traps[Inexact] = True
-        return [lo + i * step for i in range(last + 1)]
+    return [lo + i * step for i in range(last + 1)]
 
 
 def levels(spec):
@@ -136,11 +142,7 @@ def _failures(checks, row):
 
 
 def _diagnose(rejected, caps):
-    """One irreducible subsystem plus every conflicting pair on a complete grid.
-
-    A rule covers the rows it rejects. A subsystem is inconsistent iff its
-    union covers every row. Never use this with missing predicate evaluations.
-    """
+    """An IIS covers all rows with failures. Requires complete checks."""
     failures = [set(r["failed"]) for r in rejected]
     rules = list(dict.fromkeys(k for r in rejected for k in r["failed"]))
     active = set(rules)
@@ -173,13 +175,9 @@ def _ratio(x):
     return Fraction(D(x))
 
 
+@_exact
 def flip(rows, goals, caps=None, weight=None):
-    """Rank alternatives passing all non-cap rules. Indices refer to input order.
-
-    Sweep one inclusive ceiling at a time with all other ceilings fixed.
-    Optional w in [0,1] on the first of two comparable, directed objectives.
-    Use exact rational intersections, even when their decimal expansion repeats.
-    """
+    """Sweep inclusive caps and exact two-goal weights. Indices refer to input order."""
     rows = list(rows)
     losses = _scores(rows, goals)
     caps = {k: D(v) for k, v in (caps or {}).items()}
@@ -205,18 +203,16 @@ def flip(rows, goals, caps=None, weight=None):
     best = ranked[0] if ranked else None
     second = ranked[1] if len(ranked) > 1 else None
     axes = {}
-    with localcontext() as ctx:
-        ctx.traps[Inexact] = True
-        for k, limit in caps.items():
-            eligible = sorted((D(rows[i][k]), i) for i in indices if not failed[i] - {k})
-            incumbent, changes = None, []
-            for value, group in groupby(eligible, key=lambda p: p[0]):
-                entrant = min((i for _, i in group), key=key)
-                if incumbent is None or key(entrant) < key(incumbent):
-                    changes.append(dict(threshold=value, delta=value - limit,
-                                        below=incumbent, at=entrant))
-                    incumbent = entrant
-            axes[k] = changes
+    for k, limit in caps.items():
+        eligible = sorted((D(rows[i][k]), i) for i in indices if not failed[i] - {k})
+        incumbent, changes = None, []
+        for value, group in groupby(eligible, key=lambda p: p[0]):
+            entrant = min((i for _, i in group), key=key)
+            if incumbent is None or key(entrant) < key(incumbent):
+                changes.append(dict(threshold=value, delta=value - limit,
+                                    below=incumbent, at=entrant))
+                incumbent = entrant
+        axes[k] = changes
     result = dict(goals=goals, tie_break=rule, winner=best, runner_up=second,
                   selected=rows[best] if ranked else None, cap_changes=axes)
     if w is not None and ranked:
@@ -247,12 +243,9 @@ def flip(rows, goals, caps=None, weight=None):
     return result
 
 
+@_exact
 def search(domains, checks=None, evaluate=None, goals=None, pre=None, caps=None, weight=None):
-    """Filter hard rules, compute metrics once, then rank only feasible points.
-
-    pre and checks map reason -> predicate(row). evaluate(row) returns new fields.
-    A pre failure skips evaluation. Counts can overlap across reasons.
-    """
+    """Evaluate each prequalified point once. Rule failure counts can overlap."""
     accepted, rejected, counts, first = [], [], Counter(), Counter()
     caps = {k: D(v) for k, v in (caps or {}).items()}
     if (set(checks or {}) & set(pre or {}) or
@@ -262,49 +255,46 @@ def search(domains, checks=None, evaluate=None, goals=None, pre=None, caps=None,
         raise ValueError("weight requires goals")
     pool, skipped, unknown_counts, unresolved = [], 0, Counter(), 0
     expanded = {k: levels(v) for k, v in domains.items()}
-    with localcontext() as ctx:
-        ctx.traps[Inexact] = True
-        for row in points(expanded):
-            failed = _failures(pre, row)
-            unknown = []
+    for row in points(expanded):
+        failed = _failures(pre, row)
+        unknown = []
+        if failed:
+            skipped += 1
+        else:
+            if evaluate is not None:
+                extra = evaluate(row.copy())
+                if row.keys() & extra.keys():
+                    raise ValueError("computed metric shadows a parameter")
+                row.update(extra)
+            failed = _failures(checks, row)
+            # Unknown cap use blocks selection and IIS.
+            unknown = [k for k in caps if row[k] is None]
+            if not failed and not unknown:
+                pool.append(row)
+            failed.extend(k for k, v in caps.items() if row[k] is not None and D(row[k]) > v)
+        if failed or unknown:
+            counts.update(failed)
             if failed:
-                skipped += 1
+                first[failed[0]] += 1
             else:
-                if evaluate is not None:
-                    extra = evaluate(row.copy())
-                    if row.keys() & extra.keys():
-                        raise ValueError("computed metric shadows a parameter")
-                    row.update(extra)
-                failed = _failures(checks, row)
-                # Unscheduled tasks have no finish. Do not fabricate a date,
-                # admit the point, or turn missing evidence into an IIS.
-                unknown = [k for k in caps if row[k] is None]
-                if not failed and not unknown:
-                    pool.append(row)
-                failed.extend(k for k, v in caps.items() if row[k] is not None and D(row[k]) > v)
-            if failed or unknown:
-                counts.update(failed)
-                if failed:
-                    first[failed[0]] += 1
-                else:
-                    unresolved += 1
-                entry = {"row": row, "failed": failed}
-                if unknown:
-                    unknown_counts.update(unknown)
-                    entry["unknown"] = unknown
-                rejected.append(entry)
-            else:
-                accepted.append(row)
-        diagnosis = None
-        if not accepted:
-            if not rejected:
-                diagnosis = dict(unavailable="empty domain")
-            elif skipped:
-                diagnosis = dict(unavailable="pre skipped evaluations; rerun complete checks for IIS")
-            elif unknown_counts:
-                diagnosis = dict(unavailable="unknown cap usage; complete the ledger before IIS")
-            else:
-                diagnosis = _diagnose(rejected, caps)
+                unresolved += 1
+            entry = {"row": row, "failed": failed}
+            if unknown:
+                unknown_counts.update(unknown)
+                entry["unknown"] = unknown
+            rejected.append(entry)
+        else:
+            accepted.append(row)
+    diagnosis = None
+    if not accepted:
+        if not rejected:
+            diagnosis = dict(unavailable="empty domain")
+        elif skipped:
+            diagnosis = dict(unavailable="pre skipped evaluations; rerun complete checks for IIS")
+        elif unknown_counts:
+            diagnosis = dict(unavailable="unknown cap usage; complete the ledger before IIS")
+        else:
+            diagnosis = _diagnose(rejected, caps)
     front = pareto(accepted, goals) if goals else []
     decision = flip(pool, goals, caps, weight) if goals else None
     if decision:
@@ -327,47 +317,42 @@ def search(domains, checks=None, evaluate=None, goals=None, pre=None, caps=None,
                 front=front, front_count=len(front), decision=decision)
 
 
+@_exact
 def bill(items, fixed=0, budget=None):
-    """One row per pooled item. Omit pack for proportional rates, e.g. hours.
-
-    price is per pack or per unit. min_packs and fee apply only on purchase.
-    Use fixed for unconditional charges. All quantities must share units per row.
-    """
+    """Pool before rounding. Fees and pack minima apply only to positive purchases."""
     lines, total, seen = [], D(fixed), set()
     if total < 0:
         raise ValueError("negative fixed cost")
-    with localcontext() as ctx:
-        ctx.traps[Inexact] = True
-        for item in items:
-            name = item["id"]
-            if name in seen:
-                raise ValueError(f"aggregate duplicate item {name} before rounding")
-            seen.add(name)
-            qty, price = D(item["qty"]), D(item["price"])
-            stock, fee = D(item.get("stock", 0)), D(item.get("fee", 0))
-            need = max(D(0), qty - stock)
-            if min(qty, stock, price, fee) < 0:
-                raise ValueError("negative quantity or charge")
-            size = D(item.get("pack", 1))
-            minimum = D(item.get("min_packs", 0))
-            if size <= 0 or minimum < 0 or minimum != int(minimum):
-                raise ValueError("invalid pack size or minimum")
-            if "pack" in item:
-                units = max(int(minimum), ceildiv(need, size)) if need else 0
-            elif "min_packs" in item:
-                raise ValueError("min_packs requires pack")
-            else:
-                units = need
-            applied = fee if need else D(0)
-            subtotal = units * price + applied
-            total += subtotal
-            lines.append(dict(id=name, qty=qty, stock=stock, need=need, pack=item.get("pack"),
-                              units=units, price=price, fee=applied, subtotal=subtotal,
-                              remaining=stock + units * size - qty))
-        cap = D(budget) if budget is not None else None
-        return dict(lines=lines, fixed=D(fixed), total=total, budget=cap,
-                    slack=None if cap is None else cap - total,
-                    within_budget=None if cap is None else total <= cap)
+    for item in items:
+        name = item["id"]
+        if name in seen:
+            raise ValueError(f"aggregate duplicate item {name} before rounding")
+        seen.add(name)
+        qty, price = D(item["qty"]), D(item["price"])
+        stock, fee = D(item.get("stock", 0)), D(item.get("fee", 0))
+        need = max(D(0), qty - stock)
+        if min(qty, stock, price, fee) < 0:
+            raise ValueError("negative quantity or charge")
+        size = D(item.get("pack", 1))
+        minimum = D(item.get("min_packs", 0))
+        if size <= 0 or minimum < 0 or minimum != int(minimum):
+            raise ValueError("invalid pack size or minimum")
+        if "pack" in item:
+            units = max(int(minimum), ceildiv(need, size)) if need else 0
+        elif "min_packs" in item:
+            raise ValueError("min_packs requires pack")
+        else:
+            units = need
+        applied = fee if need else D(0)
+        subtotal = units * price + applied
+        total += subtotal
+        lines.append(dict(id=name, qty=qty, stock=stock, need=need, pack=item.get("pack"),
+                          units=units, price=price, fee=applied, subtotal=subtotal,
+                          remaining=stock + units * size - qty))
+    cap = D(budget) if budget is not None else None
+    return dict(lines=lines, fixed=D(fixed), total=total, budget=cap,
+                slack=None if cap is None else cap - total,
+                within_budget=None if cap is None else total <= cap)
 
 
 def _names(value):
@@ -415,18 +400,10 @@ def _gap_witness(ready, duration, resources, windows, busy):
                 longest_gap=gap, available=size, slack=size-duration)
 
 
+@_exact
 def schedule(tasks, windows=None, deadline=None):
-    """DAG critical path, fixed reservations and greedy list scheduling.
-
-    Same time unit and epoch throughout. A failed greedy order is not a proof of
-    global infeasibility. Missing windows are unknown, never verified availability.
-    """
-    with localcontext() as ctx:
-        ctx.traps[Inexact] = True
-        return _schedule(tasks, windows or {}, deadline)
-
-
-def _schedule(tasks, windows, deadline):
+    """Greedy DAG schedule. Missing windows are unknown, failure is order-specific."""
+    windows = windows or {}
     windows = {r: sorted((D(a), D(b)) for a, b in w) for r, w in windows.items()}
     if any(a >= b for slots in windows.values() for a, b in slots):
         raise ValueError("empty or reversed booking interval")
@@ -502,28 +479,27 @@ def _schedule(tasks, windows, deadline):
                 errors=errors, fits=False if errors else None if missing else True)
 
 
+@_exact
 def margins(used, upper=None, lower=None):
     """Inclusive, signed Decimal margins. Missing measurements remain unknown."""
     lines, unknown, witness = [], [], []
-    with localcontext() as ctx:
-        ctx.traps[Inexact] = True
-        for op, limits in (("<=", upper), (">=", lower)):
-            for name, bound in (limits or {}).items():
-                value = used.get(name)
-                if value is None or bound is None:
-                    unknown.append(name)
-                    continue
-                actual, limit = D(value), D(bound)
-                slack = limit-actual if op == "<=" else actual-limit
-                row = dict(name=name, actual=actual, op=op, limit=limit, slack=slack)
-                lines.append(row)
-                if slack < 0:
-                    witness.append(row)
+    for op, limits in (("<=", upper), (">=", lower)):
+        for name, bound in (limits or {}).items():
+            value = used.get(name)
+            if value is None or bound is None:
+                unknown.append(name)
+                continue
+            actual, limit = D(value), D(bound)
+            slack = limit-actual if op == "<=" else actual-limit
+            row = dict(name=name, actual=actual, op=op, limit=limit, slack=slack)
+            lines.append(row)
+            if slack < 0:
+                witness.append(row)
     return dict(lines=lines, unknown=unknown, witness=witness,
                 fits=False if witness else None if unknown else True)
 
 
-def _branch(tasks, prices, fixed, budget, windows, deadline, stock, load_limits, roles):
+def _branch(tasks, prices, fixed, budget, windows, deadline, stock, load_limits, roles, orders):
     if not tasks:
         raise ValueError("a path needs its complete task list")
     sched = schedule(tasks, windows, deadline)
@@ -545,6 +521,17 @@ def _branch(tasks, prices, fixed, budget, windows, deadline, stock, load_limits,
             use[name] = sched["loads"].get(price["meter"], D(0))
         items.append(dict(price, id=name, qty=use[name]))
     costs = bill(items, fixed, budget)
+    if orders:
+        # Replace each on-demand purchase once. Physical consumption stays path-specific.
+        demand = costs["total"]
+        costs = bill([dict(item, qty=orders.get(item["id"], item["qty"])) for item in items],
+                     fixed, budget)
+        costs["on_demand"] = demand
+        for line in costs["lines"]:
+            if line["id"] in orders:
+                used = use[line["id"]]
+                line["remaining"] += line["qty"] - used
+                line["reserved_qty"], line["qty"] = line["qty"], used
     ledger = {
         "stock": margins({k: use[k] for k in stock}, stock),
         "equipment": margins({k: sched["loads"].get(k, 0) for k in load_limits}, load_limits),
@@ -568,55 +555,83 @@ def _branch(tasks, prices, fixed, budget, windows, deadline, stock, load_limits,
                 witness=witness, unknown=unknown, fits=False if witness else None if unknown else True)
 
 
+def _serial(sequence, steps, values):
+    """Expand a declared serial protocol, using only this version's values."""
+    tasks = []
+    for role in sequence:
+        step = dict(steps[role])
+        n = D(_expr(step.pop("repeat", 1), values))
+        if n <= 0 or n != int(n) or "after" in step or "id" in step:
+            raise ValueError("serial steps need positive integer repeats and no id/after")
+        step.setdefault("role", role)
+        step["duration"] = _expr(step["duration"], values)
+        step["use"] = {k: _expr(v, values) for k, v in step.get("use", {}).items()}
+        for _ in range(int(n)):
+            tasks.append(dict(step, id=f"{len(tasks)+1}.{role}", after=[tasks[-1]["id"]] if tasks else []))
+    return tasks
+
+
+@_exact
 def audit(candidates, prices, fixed=0, budget=None, windows=None, deadline=None,
-          stock=None, load_limits=None, limits=None, floors=None, required=None, domains=None):
-    """Assess independent (id, version) plans. Each mutually exclusive path
-    supplies a COMPLETE DAG, including all common tasks. Pool before billing.
-    'stock' is a hard supply ceiling, distinct from free stock in a price.
-    'required' maps path name to minimum task counts by role.
-    """
+          stock=None, load_limits=None, limits=None, floors=None, required=None, domains=None,
+          steps=None, serial=None, prebuy=()):
+    """Audit each (id, version) separately. Paths include all shared tasks."""
     plans, seen = [], set()
-    with localcontext() as ctx:
-        ctx.traps[Inexact] = True
-        for candidate in candidates:
-            identity = candidate.get("id"), candidate.get("version")
-            if identity == (None, None) or identity in seen:
-                raise ValueError(f"missing or duplicate candidate identity {identity}")
-            seen.add(identity)
-            values = candidate.get("values", {})
-            bounds = margins(values, limits, floors)
-            unknown = [dict(kind="parameter", name=n) for n in bounds["unknown"]]
-            witness = [dict(kind="parameter", **v) for v in bounds["witness"]]
-            for k, spec in (domains or {}).items():
-                if values.get(k) is None:
-                    unknown.append(dict(kind="domain", name=k))
-                elif violations(values, {k: spec}):
-                    witness.append(dict(kind="domain", name=k, actual=values[k], allowed=spec))
-            paths = candidate.get("branches", {})
-            if "nominal" in paths:
+    for candidate in candidates:
+        identity = candidate.get("id"), candidate.get("version")
+        if identity == (None, None) or identity in seen:
+            raise ValueError(f"missing or duplicate candidate identity {identity}")
+        seen.add(identity)
+        values = candidate.get("values", {})
+        bounds = margins(values, limits, floors)
+        unknown = [dict(kind="parameter", name=n) for n in bounds["unknown"]]
+        witness = [dict(kind="parameter", **v) for v in bounds["witness"]]
+        for k, spec in (domains or {}).items():
+            if values.get(k) is None:
+                unknown.append(dict(kind="domain", name=k))
+            elif violations(values, {k: spec}):
+                witness.append(dict(kind="domain", name=k, actual=values[k], allowed=spec))
+        if serial is not None:
+            if "tasks" in candidate or "branches" in candidate or "nominal" not in serial:
+                raise ValueError("use serial with nominal, or per-plan tasks and branches")
+            paths = {k: _serial(seq, steps, values) for k, seq in serial.items()}
+        else:
+            if "nominal" in candidate.get("branches", {}):
                 raise ValueError("nominal path belongs in tasks")
-            results = {}
-            for name, tasks in {"nominal": candidate["tasks"], **paths}.items():
-                path = _branch(tasks, prices, fixed, budget, windows, deadline,
-                               stock or {}, load_limits or {}, (required or {}).get(name, {}))
-                results[name] = path
-                witness.extend(dict(branch=name, **v) for v in path["witness"])
-                unknown.extend(dict(branch=name, **v) for v in path["unknown"])
-            missing = [name for name in (required or {}) if name not in results]
-            unknown.extend(dict(kind="missing_branch", branch=name) for name in missing)
-            most = max(results, key=lambda k: results[k]["cost"]) if not missing else None
-            latest = None
-            if not missing and all(r["schedule"]["finish"] is not None for r in results.values()):
-                latest = max(results, key=lambda k: results[k]["schedule"]["finish"])
-            base = results["nominal"]["cost"]
-            worst = results[most]["cost"] if most is not None else None
-            plans.append(dict(id=identity[0], version=identity[1], values=values,
-                              parameter_margins=bounds["lines"], paths=results,
-                              nominal_cost=base, worst_cost=worst, cost_branch=most,
-                              reserve=worst-base if worst is not None else None,
-                              worst_finish=results[latest]["schedule"]["finish"] if latest is not None else None,
-                              finish_branch=latest, unknown=unknown, witness=witness,
-                              fits=False if witness else None if unknown else True))
+            paths = {"nominal": candidate["tasks"], **candidate.get("branches", {})}
+        missing = [k for k in required or {} if k not in paths]
+        orders = {}
+        for item in _names(prebuy):
+            if "meter" in prices[item]:
+                raise ValueError("prebuy requires a consumable")
+            orders[item] = max(sum((D(t.get("use", {}).get(item, 0)) for t in seq), D(0))
+                               for seq in paths.values())
+        results = {}
+        for name, tasks in paths.items():
+            path = _branch(tasks, prices, fixed, budget, windows, deadline,
+                           stock or {}, load_limits or {}, (required or {}).get(name, {}), orders)
+            results[name] = path
+            witness.extend(dict(branch=name, **v) for v in path["witness"])
+            unknown.extend(dict(branch=name, **v) for v in path["unknown"])
+        unknown.extend(dict(kind="missing_branch", branch=name) for name in missing)
+        most = max(results, key=lambda k: results[k]["cost"]) if not missing else None
+        latest = None
+        if not missing and all(r["schedule"]["finish"] is not None for r in results.values()):
+            latest = max(results, key=lambda k: results[k]["schedule"]["finish"])
+        base = results["nominal"]["cost"]
+        worst = results[most]["cost"] if most is not None else None
+        plans.append(dict(id=identity[0], version=identity[1], values=values,
+                          parameter_margins=bounds["lines"], paths=results,
+                          nominal_cost=base, worst_cost=worst, cost_branch=most,
+                          reserve=worst-base if worst is not None else None,
+                          worst_finish=results[latest]["schedule"]["finish"] if latest is not None else None,
+                          finish_branch=latest, unknown=unknown, witness=witness,
+                          fits=False if witness else None if unknown else True))
+        if orders:
+            invoice = results["nominal"]["bill"]
+            commitment = sum((r["subtotal"] for r in invoice["lines"] if r["id"] in orders), D(0))
+            plans[-1].update(on_demand_nominal=invoice["on_demand"],
+                             prebuy_cost=None if missing else commitment)
     return plans
 
 
@@ -739,8 +754,13 @@ def surrogate(x, y, at, degree=1, confidence=0.95):
     return predict(fit(x, y, degree), at, confidence)
 
 
+OPS = {"+": Decimal.__add__, "-": Decimal.__sub__, "*": Decimal.__mul__,
+       "/": Decimal.__truediv__, "min": min, "max": max, "ceildiv": ceildiv,
+       "<": Decimal.__lt__, "<=": Decimal.__le__, ">": Decimal.__gt__, ">=": Decimal.__ge__}
+
+
 def _expr(node, row):
-    """Small prefix operations for CLI data. A $name references one row field."""
+    """Prefix operations. $name references one row field."""
     if isinstance(node, str) and node.startswith("$"):
         return row[node[1:]]
     if not isinstance(node, list):
@@ -757,13 +777,9 @@ def _expr(node, row):
     a, b = (_expr(v, row) for v in args)
     if op in ("==", "!="):
         return _equal(a, b) if op == "==" else not _equal(a, b)
-    a, b = D(a), D(b)
-    funcs = {"+": Decimal.__add__, "-": Decimal.__sub__, "*": Decimal.__mul__,
-             "ceildiv": ceildiv, "<": Decimal.__lt__, "<=": Decimal.__le__,
-             ">": Decimal.__gt__, ">=": Decimal.__ge__}
-    if op not in funcs:
+    if op not in OPS:
         raise ValueError(f"unknown operator {op}")
-    return funcs[op](a, b)
+    return OPS[op](D(a), D(b))
 
 
 def _search_cli(domains, checks=None, derive=None, goals=None, pre=None, caps=None, weight=None):
@@ -779,15 +795,10 @@ def _search_cli(domains, checks=None, derive=None, goals=None, pre=None, caps=No
 
 
 def main():
-    commands = dict(search=_search_cli, audit=audit, margins=margins, flip=flip,
+    commands = dict(audit=audit, search=_search_cli, flip=flip, margins=margins,
                     bill=bill, schedule=schedule, pareto=pareto,
                     layers=layers, surrogate=surrogate, violations=violations)
-    parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        'search {"domains":{"x":[1,2,3]},"checks":{"cap":["<=","$x",2]},"goals":{"x":"max"}}'
-        ' | search also accepts caps and weight | audit(candidates,prices,...) | '
-        'margins(used,upper,lower) | flip(rows,goals,caps,weight) | '
-        'bill(items,fixed,budget) | schedule(tasks,windows,deadline) | '
-        'pareto/layers(rows,goals) | surrogate(x,y,at,degree,confidence) | violations(point,domains)'))
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=list(commands))
     parser.add_argument("data", nargs="?", help="JSON object, otherwise read stdin")
     args = parser.parse_args()
@@ -797,8 +808,8 @@ def main():
         if not isinstance(data, dict):
             raise ValueError("expected a JSON object")
         result = commands[args.command](**data)
-        print(json.dumps(result, default=str, allow_nan=False))
-    except (ValueError, TypeError, KeyError, ArithmeticError, AttributeError) as exc:
+        print(json.dumps(result, default=str, allow_nan=False, separators=(",", ":")))
+    except (ValueError, TypeError, KeyError, ArithmeticError, AttributeError, IndexError) as exc:
         parser.error(f"{args.command}: {exc}")
 
 
