@@ -1,25 +1,24 @@
-version: "2.0"
+version: "3.0"
 skill: faithful-scientific-rewrite
 runtime:
   harness: DeepSeek Harness
   python: ">=3.9"
   dependencies: []
   network: false
-  model: "使用运行平台分配的模型，记录可见版本，未知记为未披露"
-  sampling: "沿用平台参数，记录可见的温度与随机种子，未知记为未披露"
+  model: "记录平台实际提供的模型、版本、温度和随机种子，未知记未披露"
 paths:
   skill: /skills/weekly-skill
   inspect: /skills/weekly-skill/scripts/inspect_docx_rewrite.py
   verify: /skills/weekly-skill/scripts/verify_delivery.py
   input: /input
-  inventory: /app/work/rewrite_inventory.json
+  index: /app/work/rewrite_index.json
   output: /app/output/result.json
   readable: /app/output/faithful_rewrite.md
-  diagnostics: /app/work/delivery_check.json
-source: "当前案例授权的 Word、JSON、Markdown 或纯文本材料与公共说明。无外部语料。"
+  diagnostics: stdout
+source: "当前案例授权的 Word、案例清单和公共说明。示例独立构造。"
 defaults:
-  language: "按作者要求，缺省沿用原文"
-  genre: "按当前稿件章节功能确定"
-  scope: "按作者委托限定编号段，未编号段只读"
-  locks: "逐字锁与事实约束按当前稿件、批注和案例元数据合并核对"
-  contract: "按当前 case.json 及公共输出要求"
+  language: "遵作者要求，默认逐段沿用原语言"
+  genre: "据章节功能区分方案、结果、讨论与示例"
+  scope: "仅委托圈定的编号段，未编号段及表格只读"
+  locks: "合读 Word、批注和个案要求，逐字锁按原样，事实锁按命题"
+  contract: "依据当前 output_contract 和公共输出要求"

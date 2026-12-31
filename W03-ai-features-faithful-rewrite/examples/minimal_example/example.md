@@ -1,82 +1,65 @@
-# 自备微型样例
+# 独立构造示例
 
-虚构案例 DEMO 的 `case.json` 只含 `{"case_id":"DEMO"}`，原稿为下列 `demo.txt`。数字与引文只属于本例。首行委托和末段均只读。
+案例 `DEMO` 的数据与引文均为虚构，Vale 不指向真实文献。`case.json` 仅含 `{"case_id":"DEMO"}`。下为 `demo.txt`，首行只读。
 
 ```text
-作者允许 E01 已清楚时保留并说明理由。保留各站的观察时段和比较方向。
-
-【E01】本方案拟对两站的传感器进行交叉校准，尚未实施。
-
-【E02】值得注意的是，在同一观测期内，甲站的记录缺失率为 3.2%，而乙站的记录缺失率为 5.1%，这也就是说，在同一观测期内，甲站的记录缺失率低于乙站[4]。
-
-两站缺失记录的处理方法见附录。
+作者委托：仅改写编号段，各用原语种。E02 已清楚时可原样保留并说明理由。
+【E01】值得注意的是，本方案拟对低照度下相机的漏检率进行验证。换言之，本方案拟验证的是，低照度下相机的漏检率是否低于 3%。试验尚未开展。
+【E02】本方案拟用同一块标定板分别校准两台相机，校准尚未开始。
+【E03】It is worth noting that glare can obscure surface cracks (Vale, 2021). In this constructed example, the camera detects a crack under diffuse light. In the same constructed example, the camera fails to detect that same crack under glare.
 ```
 
-“需要强调的是”仍是空引导。“校准后甲站表现更好”捏造了已完成的校准，还丢掉比较指标。改稿只报告原来的缺失率和方向。
-
-### result.json
+## result.json
 
 ```json
 {
   "case_id":"DEMO",
   "result":{
     "replacements":[
-      {"id":"E01","paragraph_id":"P0002","text":"本方案拟对两站的传感器进行交叉校准，尚未实施。"},
-      {"id":"E02","paragraph_id":"P0003","text":"同一观测期内，甲站的记录缺失率（3.2%）低于乙站（5.1%）[4]。"}
+      {"id":"E01","paragraph_id":"P0002","text":"本方案拟验证低照度下相机的漏检率是否低于 3%，试验尚未开展。"},
+      {"id":"E02","paragraph_id":"P0003","text":"本方案拟用同一块标定板分别校准两台相机，校准尚未开始。"},
+      {"id":"E03","paragraph_id":"P0004","text":"Glare can obscure surface cracks (Vale, 2021). In this constructed example, the camera detects a crack under diffuse light but misses it under glare."}
     ],
     "fidelity_checks":[
-      {
-        "id":"E01","paragraph_id":"P0002",
-        "before":"本方案拟对两站的传感器进行交叉校准，尚未实施。",
-        "after":"保留原文",
-        "diagnosis":"P0001 允许保留。对象、操作和未实施状态已在一句内交代清楚，没有重复。",
-        "facts":"两站传感器和交叉校准逐字保留，无数值、单位或引文。",
-        "claims":"拟与尚未实施仍限定校准，不能据此把下一段当作校准效果。",
-        "boundary":"未改 P0001。P0003 另按 E02 处理，无表格。",
-        "status":"已核","uncertainties":[]
-      },
-      {
-        "id":"E02","paragraph_id":"P0003",
-        "before":"值得注意的是，在同一观测期内，甲站的记录缺失率为 3.2%，而乙站的记录缺失率为 5.1%，这也就是说，在同一观测期内，甲站的记录缺失率低于乙站[4]。",
-        "after":"同一观测期内，甲站的记录缺失率（3.2%）低于乙站（5.1%）[4]。",
-        "diagnosis":"去掉空引导，把两次时段说明合为共同前提，数值随站名嵌入比较句。",
-        "facts":"同一观测期，甲站 3.2%、乙站 5.1%，指标仍为记录缺失率，[4] 紧随两站比较。",
-        "claims":"甲低于乙，仅报告差异，未增加显著性或因果解释。",
-        "boundary":"未动 P0002 的计划和 P0004 的附录指向，无表格。",
-        "status":"已核","uncertainties":[]
-      }
+      {"id":"E01","strategy":"合并两次验证目的，直接提出待验问题","facts":"低照度下漏检率是否低于 3%，试验未开展","evidence":"3% 为待验阈值，无实测结果","removed":"空引导、目的重报","risk":"无"},
+      {"id":"E02","strategy":"原样保留。首行允许，校准方法与进度已清楚","facts":"同一块板分别校准两台相机，尚未开始","evidence":"仅为方案，无校准记录引述","removed":"无","risk":"无"},
+      {"id":"E03","strategy":"Contrast the two lighting conditions in one sentence","facts":"In the constructed example, the camera detects the same crack under diffuse light but misses it under glare","evidence":"Vale (2021) supports only the claim that glare can obscure cracks","removed":"Empty lead-in and repeated framing","risk":"None"}
     ]
   },
   "evidence":[
-    {"id":"E01","source":"demo.txt","paragraph_id":"P0002","anchor":"拟对两站的传感器进行交叉校准，尚未实施"},
-    {"id":"E02","source":"demo.txt","paragraph_id":"P0003","anchor":"在同一观测期内，甲站的记录缺失率低于乙站[4]"}
+    {"id":"E01","source":"demo.txt","paragraph_id":"P0002","anchor":"低照度下相机的漏检率是否低于 3%。试验尚未开展。"},
+    {"id":"E02","source":"demo.txt","paragraph_id":"P0003","anchor":"分别校准两台相机，校准尚未开始"},
+    {"id":"E03","source":"demo.txt","paragraph_id":"P0004","anchor":"glare can obscure surface cracks (Vale, 2021). In this constructed example"}
   ],
   "status":"success",
-  "uncertainties":[],
-  "changes":[
-    {"id":"E01","reason":"获准保留，校准路线和未实施状态已写清。"},
-    {"id":"E02","reason":"删空引导，合并时段与重复比较，保留两站各自的百分比。"}
-  ]
+  "uncertainties":[]
 }
 ```
 
-### faithful_rewrite.md 的成稿样式
+## faithful_rewrite.md
 
+```markdown
 # DEMO 逐段替换稿
 
 ## E01
 
-本方案拟对两站的传感器进行交叉校准，尚未实施。
+本方案拟验证低照度下相机的漏检率是否低于 3%，试验尚未开展。
 
 ## E02
 
-同一观测期内，甲站的记录缺失率（3.2%）低于乙站（5.1%）[4]。
+本方案拟用同一块标定板分别校准两台相机，校准尚未开始。
+
+## E03
+
+Glare can obscure surface cracks (Vale, 2021). In this constructed example, the camera detects a crack under diffuse light but misses it under glare.
 
 ## 保真核对表
 
-|编号与原段|原句 → 替换稿或决定|诊断与策略|数值、单位、引用、术语|力度及状态|邻段与只读表|
+|编号|改写策略或保留理由|核心事实与研究状态|引文与证据边界|删除的冗余|待复核风险|
 |---|---|---|---|---|---|
-|E01 · demo.txt P0002|本方案拟对两站的传感器进行交叉校准，尚未实施。 → 保留原文|P0001 允许保留，操作和状态已清楚|两站传感器及交叉校准原样保留，无数值、单位或引文|拟、尚未实施均在原位|P0001 未动，P0003 另按 E02 处理，无表格|
-|E02 · demo.txt P0003|“这也就是说，在同一观测期内，甲站的记录缺失率低于乙站[4]。” → 同一观测期内，甲站的记录缺失率（3.2%）低于乙站（5.1%）[4]。|去空引导，合并时段和趋势重报|甲站 3.2%，乙站 5.1%，[4] 随缺失率比较|甲低于乙，无显著性或因果推断|P0002、P0004 未动，无表格|
+|E01|合并两次验证目的，直接提出待验问题|低照度下漏检率是否低于 3%，试验未开展|3% 为待验阈值，无实测结果|空引导、目的重报|无|
+|E02|原样保留。首行允许，校准方法与进度已清楚|同一块板分别校准两台相机，尚未开始|仅为方案，无校准记录引述|无|无|
+|E03|Contrast the two lighting conditions in one sentence|In the constructed example, the camera detects the same crack under diffuse light but misses it under glare|Vale (2021) supports only the claim that glare can obscure cracks|Empty lead-in and repeated framing|None|
 
-两段均已核对，无待核项。
+状态为 success，无待核项。
+```
